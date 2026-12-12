@@ -1,51 +1,64 @@
 name: Custom frontend
 
-# Pushing custom/actions publishes the web build for the upstream tag this
-# branch is based on. v0.1.16 becomes the release v0.1.16-custom.
 on:
   push:
-    branches:
-      - custom/actions
+    branches: [custom/actions]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
-  contents: write
+  contents: read
 
+# A bot push does not trigger another push workflow. Both entry points publish here.
 concurrency:
-  group: custom-frontend-${{ github.ref }}
-  cancel-in-progress: true
+  group: custom-frontend
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish
+  plan:
+    if: github.repository == 'luooofan/t3code' && (github.ref == 'refs/heads/custom/actions' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: custom/actions
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Select published stable release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/custom-frontend-plan.cjs | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.tag
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      tree: ${{ steps.prepare.outputs.tree }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
 
-      # The fork does not carry upstream tags, and the release name is that tag.
-      - name: Fetch upstream release tags
+      - name: Apply customizations
+        id: prepare
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
-          git fetch --no-tags https://github.com/pingdotgg/t3code.git \
-            '+refs/tags/v*:refs/tags/v*'
-
-      - name: Resolve release
-        id: version
-        run: |
-          set -euo pipefail
-          base="$(git describe --tags --abbrev=0 --exclude '*-custom')"
-          case "$base" in
-            v[0-9]*) ;;
-            *)
-              echo "Expected an upstream version tag, got: ${base}" >&2
-              exit 1
-              ;;
-          esac
-          echo "base=${base}" >> "$GITHUB_OUTPUT"
-          echo "release=${base}-custom" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/custom-frontend-upgrade.sh "$TAG" "$COMMIT"
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
@@ -58,6 +71,8 @@ jobs:
               - --filter=@t3tools/web...
 
       - name: Build web
+        env:
+          APP_VERSION: ${{ needs.plan.outputs.version }}
         run: vp run --filter @t3tools/web build
 
       - name: Resolve Playwright version
@@ -88,26 +103,67 @@ jobs:
         timeout-minutes: 3
         run: node apps/web/scripts/verify-built-boot.ts
 
-      - name: Package frontend
+      - name: Check custom Actions and package frontend
         run: |
           set -euo pipefail
-          test -f apps/web/dist/index.html
-          (
-            cd apps/web/dist
-            zip -qr "$RUNNER_TEMP/t3code-web.zip" . -x '*.DS_Store'
-          )
+          cd apps/web/dist
+          test -s index.html
+          grep -Frq --include='*.js' 'data-project-action-bar' assets
+          grep -Frq --include='*.js' 'data-thread-details-action-list' assets
+          zip -qr "$RUNNER_TEMP/t3code-web.zip" . -x '*.DS_Store'
           unzip -t "$RUNNER_TEMP/t3code-web.zip" >/dev/null
-          unzip -l "$RUNNER_TEMP/t3code-web.zip" | grep -q ' index.html$'
+          unzip -p "$RUNNER_TEMP/t3code-web.zip" index.html | cmp - index.html
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend
+          path: ${{ runner.temp }}/t3code-web.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: [plan, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: frontend
+          path: ${{ runner.temp }}
+
+      - name: Advance custom/actions only to the tested tree
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TREE: ${{ needs.build.outputs.tree }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/custom-frontend-upgrade.sh "$TAG" "$COMMIT"
+          test "$(git write-tree)" = "$TREE"
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "chore(web): follow upstream $TAG"
+            git push origin HEAD:refs/heads/custom/actions
+          fi
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.release }}
-          UPSTREAM_TAG: ${{ steps.version.outputs.base }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}-custom
+          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
+          test "$(git ls-remote origin refs/heads/custom/actions | cut -f1)" = "$(git rev-parse HEAD)"
           notes="Custom web frontend for ${UPSTREAM_TAG}."
-          notes+=$'\n\n'"Built from \`${GITHUB_SHA}\` on \`custom/actions\`."
+          notes+=$'\n\n'"Built from \`$(git rev-parse HEAD)\` on \`custom/actions\`."
           notes+=$'\n\n'"Unzip \`t3code-web.zip\` and choose **View → Use Custom Frontend…**, or run \`update-frontend.sh\`. It reads the installed desktop version and downloads the matching zip."
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
@@ -115,13 +171,13 @@ jobs:
               scripts/update-frontend.sh \
               --clobber \
               --repo "$GITHUB_REPOSITORY"
-            gh release edit "$RELEASE_TAG" --notes "$notes" --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --notes "$notes" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" \
               "$RUNNER_TEMP/t3code-web.zip#t3code-web.zip" \
               "scripts/update-frontend.sh#update-frontend.sh" \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
+              --target "$(git rev-parse HEAD)" \
               --title "$RELEASE_TAG" \
               --notes "$notes"
           fi
