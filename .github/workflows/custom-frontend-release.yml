@@ -1,0 +1,127 @@
+name: Custom frontend
+
+# Pushing custom/actions publishes the web build for the upstream tag this
+# branch is based on. v0.1.16 becomes the release v0.1.16-custom.
+on:
+  push:
+    branches:
+      - custom/actions
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-frontend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      # The fork does not carry upstream tags, and the release name is that tag.
+      - name: Fetch upstream release tags
+        run: |
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git \
+            '+refs/tags/v*:refs/tags/v*'
+
+      - name: Resolve release
+        id: version
+        run: |
+          set -euo pipefail
+          base="$(git describe --tags --abbrev=0 --exclude '*-custom')"
+          case "$base" in
+            v[0-9]*) ;;
+            *)
+              echo "Expected an upstream version tag, got: ${base}" >&2
+              exit 1
+              ;;
+          esac
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+          echo "release=${base}-custom" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --filter=@t3tools/web...
+
+      - name: Build web
+        run: vp run --filter @t3tools/web build
+
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          set -euo pipefail
+          browser="$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)"
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Boot the built web client
+        timeout-minutes: 3
+        run: node apps/web/scripts/verify-built-boot.ts
+
+      - name: Package frontend
+        run: |
+          set -euo pipefail
+          test -f apps/web/dist/index.html
+          (
+            cd apps/web/dist
+            zip -qr "$RUNNER_TEMP/t3code-web.zip" . -x '*.DS_Store'
+          )
+          unzip -t "$RUNNER_TEMP/t3code-web.zip" >/dev/null
+          unzip -l "$RUNNER_TEMP/t3code-web.zip" | grep -q ' index.html$'
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.release }}
+          UPSTREAM_TAG: ${{ steps.version.outputs.base }}
+        run: |
+          set -euo pipefail
+          notes="Custom web frontend for ${UPSTREAM_TAG}."
+          notes+=$'\n\n'"Built from \`${GITHUB_SHA}\` on \`custom/actions\`."
+          notes+=$'\n\n'"Unzip \`t3code-web.zip\` and choose **View → Use Custom Frontend…**, or run \`update-frontend.sh\`. It reads the installed desktop version and downloads the matching zip."
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "$RUNNER_TEMP/t3code-web.zip" \
+              scripts/update-frontend.sh \
+              --clobber \
+              --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --notes "$notes" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" \
+              "$RUNNER_TEMP/t3code-web.zip#t3code-web.zip" \
+              "scripts/update-frontend.sh#update-frontend.sh" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG" \
+              --notes "$notes"
+          fi
