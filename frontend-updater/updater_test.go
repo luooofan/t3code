@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -42,7 +43,7 @@ func bundle(t *testing.T, js string, extra string) []byte {
 
 type fixture struct {
 	body      []byte
-	downloads int
+	downloads atomic.Int32
 	corrupt   bool
 	tag, name string
 }
@@ -53,7 +54,7 @@ func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a := asset{f.name, fmt.Sprintf("sha256:%x", sha256.Sum256(f.body)), int64(len(f.body))}
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": f.tag, "assets": []asset{a}})
 	case "/download/" + f.tag + "/" + f.name:
-		f.downloads++
+		f.downloads.Add(1)
 		if f.corrupt {
 			w.Write(bytes.Repeat([]byte{'?'}, len(f.body)))
 		} else {
@@ -78,13 +79,13 @@ func TestDesktopAndRepublish(t *testing.T) {
 	u := setup(t, f)
 	marker := filepath.Join(u.home, ".t3", "userdata", "desktop-last-started-version")
 	must(t, writeConfig(marker, "0.1.16-nightly.123"))
-	if err := u.update("", true); err == nil || f.downloads != 0 {
+	if err := u.update("", true); err == nil || f.downloads.Load() != 0 {
 		t.Fatal("nightly must not pick a stable build")
 	}
 	must(t, writeConfig(marker, "0.1.16\n"))
 	must(t, u.update("", true))
 	must(t, u.update("", true))
-	if f.downloads != 1 {
+	if f.downloads.Load() != 1 {
 		t.Fatal("unchanged archive downloaded again")
 	}
 	first := readStamp(u.live)
@@ -176,8 +177,7 @@ func TestRunningUpdater(t *testing.T) {
 		return
 	}
 	f := &fixture{tag: updaterTag, name: "t3-frontend-" + runtime.GOOS + "-" + runtime.GOARCH + suffix()}
-	u := setup(t, f)
-	candidate := u.path("candidate" + suffix())
+	candidate := filepath.Join(t.TempDir(), "candidate"+suffix())
 	cmd := exec.Command("go", "build", "-o", candidate, ".")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %v: %s", err, output)
@@ -185,6 +185,7 @@ func TestRunningUpdater(t *testing.T) {
 	var err error
 	f.body, err = os.ReadFile(candidate)
 	must(t, err)
+	u := setup(t, f)
 	src, err := os.Executable()
 	must(t, err)
 	must(t, copyFile(src, u.exe()))
@@ -195,7 +196,7 @@ func TestRunningUpdater(t *testing.T) {
 	}
 	must(t, checkBinary(u.exe()))
 	must(t, u.selfUpdate())
-	if f.downloads != 1 {
-		t.Fatalf("download count %d", f.downloads)
+	if f.downloads.Load() != 1 {
+		t.Fatalf("download count %d", f.downloads.Load())
 	}
 }

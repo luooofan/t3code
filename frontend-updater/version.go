@@ -50,11 +50,13 @@ func (u updater) detect() (string, error) {
 		}
 	case "windows":
 		out, err := powershell(`
-    $paths = @("$env:LOCALAPPDATA\Programs\t3code","$env:LOCALAPPDATA\Programs\T3 Code","$env:ProgramFiles\T3 Code","$HOME\scoop\apps\t3code\current")
+    $paths = @("$env:LOCALAPPDATA\Programs\t3code","$env:LOCALAPPDATA\Programs\T3 Code","$env:ProgramFiles\T3 Code","$env:LOCALAPPDATA\Programs\T3 Code (Beta)","$env:ProgramFiles\T3 Code (Beta)","$HOME\scoop\apps\t3code\current")
     if ($env:SCOOP) { $paths += "$env:SCOOP\apps\t3code\current" }
     foreach ($path in $paths) {
-      $exe = Join-Path $path 'T3 Code.exe'
-      if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion }
+      foreach ($name in @('T3 Code (Beta).exe','T3 Code.exe')) {
+        $exe = Join-Path $path $name
+        if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion }
+      }
     }`)
 		if err == nil {
 			candidates = strings.Fields(out)

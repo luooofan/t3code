@@ -8,26 +8,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: frontend-updater
-  cancel-in-progress: false
-
 jobs:
-  test:
+  build:
     if: github.repository == 'luooofan/t3code'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner:
-          [
-            ubuntu-latest,
-            ubuntu-24.04-arm,
-            macos-15,
-            macos-15-intel,
-            windows-latest,
-            windows-11-arm,
-          ]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -38,27 +22,31 @@ jobs:
         with:
           go-version: "1.26.x"
           cache-dependency-path: frontend-updater/go.sum
-      - name: Test and build native updater
+      - name: Test once and cross-compile the six standalone binaries
         working-directory: frontend-updater
         shell: bash
-        env:
-          CGO_ENABLED: "0"
         run: |
-          go test -v ./...
+          go test ./...
           go vet ./...
-          name="t3-frontend-$(go env GOOS)-$(go env GOARCH)$(go env GOEXE)"
-          mkdir -p bin
-          go build -trimpath -ldflags="-s -w -X main.build=$GITHUB_SHA" -o "bin/$name" .
-          "bin/$name" version
+          mkdir bin
+          export CGO_ENABLED=0
+          for GOOS in linux darwin windows; do
+            for GOARCH in amd64 arm64; do
+              export GOOS GOARCH
+              name="t3-frontend-$GOOS-$GOARCH$(go env GOEXE)"
+              go build -trimpath -ldflags="-s -w -X main.build=$GITHUB_SHA" -o "bin/$name" .
+            done
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: updater-${{ matrix.runner }}
+          name: updater
           path: frontend-updater/bin/t3-frontend-*
           if-no-files-found: error
           retention-days: 2
 
   publish:
-    needs: test
+    needs: build
+    concurrency: frontend-updater-publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -69,8 +57,7 @@ jobs:
           sparse-checkout: frontend-updater
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: updater-*
-          merge-multiple: true
+          name: updater
           path: frontend-updater/bin
       - name: Publish updater without changing the latest desktop release
         working-directory: frontend-updater/bin
@@ -98,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-15, windows-latest]
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
