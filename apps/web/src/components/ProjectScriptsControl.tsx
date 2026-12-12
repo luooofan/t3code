@@ -14,7 +14,14 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { projectScriptMenuLabel } from "@t3tools/shared/projectScriptsCopy";
-import { ChevronDownIcon, DownloadIcon, PlusIcon, SettingsIcon, WrenchIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  DownloadIcon,
+  EllipsisIcon,
+  PlusIcon,
+  SettingsIcon,
+  WrenchIcon,
+} from "lucide-react";
 import React, { useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
@@ -102,6 +109,7 @@ export default function ProjectScriptsControl({
   const gt = useGT();
   const messages = useMessages();
   const isPanel = displayMode === "panel";
+  const [expanded, setExpanded] = useState(true);
   const ActionGroup = isPanel ? "div" : Group;
   const panelAnchorRef = React.useRef<HTMLDivElement | null>(null);
   const keybindings =
@@ -321,6 +329,63 @@ export default function ProjectScriptsControl({
             </MenuItem>
           )}
         </>
+      ) : isPanel && scripts.length > 1 ? (
+        <div role="group" aria-label={gt`Project scripts`}>
+          <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS} ref={panelAnchorRef}>
+            <ThreadDetailsControl
+              part="primary"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              <ChevronDownIcon
+                className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, !expanded && "-rotate-90")}
+              />
+              <T context="project actions menu">Actions</T>
+            </ThreadDetailsControl>
+            <Menu
+              open={actionsMenuOpen.scripts}
+              onOpenChange={(open) => openActionsMenu({ scripts: open, imports: false })}
+            >
+              <MenuTrigger
+                render={<ThreadDetailsControl part="secondary" aria-label={gt`Script actions`} />}
+              >
+                <EllipsisIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+              </MenuTrigger>
+              <MenuPopup align="end" anchor={panelAnchorRef} className="w-(--anchor-width)">
+                {scriptItems}
+              </MenuPopup>
+            </Menu>
+          </div>
+          {expanded && (
+            <div
+              data-thread-details-action-list
+              className="max-h-[round(down,50dvh,2rem)] overflow-y-auto"
+            >
+              {scripts.map((script) => (
+                <div key={script.id} className="group/action flex items-center">
+                  <ThreadDetailsControl
+                    part="primary"
+                    aria-label={gt`Run ${{ name: script.name }}`}
+                    title={script.name}
+                    disabled={!onRunScript}
+                    onClick={() => onRunScript?.(script)}
+                  >
+                    <ScriptIcon icon={script.icon} className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                    <span className="truncate">{script.name}</span>
+                  </ThreadDetailsControl>
+                  <ThreadDetailsControl
+                    part="secondary"
+                    tone="muted"
+                    aria-label={gt`Edit ${{ name: script.name }}`}
+                    onClick={() => openEditDialog(script)}
+                  >
+                    <SettingsIcon className="size-3.5 pointer-fine:opacity-0 group-hover/action:opacity-100 group-focus-within/action:opacity-100" />
+                  </ThreadDetailsControl>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : primaryScript ? (
         <ActionGroup
           role="group"

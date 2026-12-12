@@ -378,6 +378,7 @@ import {
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import { ProjectActionBar } from "./ProjectActionBar";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
@@ -2752,7 +2753,7 @@ export default function ChatView(props: ChatViewProps) {
             button: button.getBoundingClientRect(),
             attachments: Array.from(
               composerOverlayElement.querySelectorAll<HTMLElement>(
-                '[data-composer-banner-surface="attached"]',
+                '[data-composer-banner-surface="attached"], [data-project-action-bar]',
               ),
               (element) => element.getBoundingClientRect(),
             ),
@@ -4286,6 +4287,15 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {composerMounted &&
+                      !embedded &&
+                      canOperateTerminal &&
+                      activeProjectScripts.length > 0 && (
+                        <ProjectActionBar
+                          scripts={activeProjectScripts}
+                          onRunScript={runProjectScriptStable}
+                        />
+                      )}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
