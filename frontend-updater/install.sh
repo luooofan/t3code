@@ -20,8 +20,8 @@ mkdir -p "$HOME/.t3"
 tmp=$(mktemp -d "$HOME/.t3/installer.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$tmp/sums"
-curl -fsSL --retry 3 "$base/$name" -o "$tmp/$name"
 expected=$(awk -v file="$name" '$2 == file { print $1 }' "$tmp/sums")
+curl -fsSL --retry 3 "$base/$name?sha256=$expected" -o "$tmp/$name"
 if command -v sha256sum >/dev/null; then
   hash=$(sha256sum < "$tmp/$name")
 else

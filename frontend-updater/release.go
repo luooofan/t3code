@@ -84,7 +84,8 @@ func fileHash(path string) (string, error) {
 }
 
 func (r releases) download(tag string, a asset, path string) error {
-	body, err := get(r.downloads + tag + "/" + a.Name)
+	// A same-tag re-upload can leave an old release redirect in a cache.
+	body, err := get(r.downloads + tag + "/" + a.Name + "?sha256=" + strings.TrimPrefix(a.Digest, "sha256:"))
 	if err != nil {
 		return err
 	}

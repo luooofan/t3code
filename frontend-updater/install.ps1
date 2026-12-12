@@ -17,9 +17,12 @@
         $file = Join-Path $tmp $name
         $sums = Join-Path $tmp 'SHA256SUMS'
         Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile $sums
-        Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile $file
+        $entry = Get-Content -LiteralPath $sums | Where-Object { $_.EndsWith("  $name") }
+        if (!$entry) { throw "Missing SHA-256 for $name." }
+        $expected = ($entry -split ' ')[0]
+        Invoke-WebRequest -UseBasicParsing "$base/$($name)?sha256=$expected" -OutFile $file
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
-        if ((Get-Content -LiteralPath $sums) -notcontains "$hash  $name") {
+        if ($hash -ne $expected) {
             throw 'Updater SHA-256 mismatch. Nothing installed.'
         }
         & $file install @args
