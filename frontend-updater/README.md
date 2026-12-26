@@ -83,6 +83,6 @@ $up = "$HOME\.t3\frontend-updater\t3-frontend.exe"
 
 ## 维护和恢复机制
 
-[发布工作流](../.github/workflows/frontend-updater.yml) 在 `custom/actions` 中更新本目录或工作流后自动测试并发布到独立的 [frontend-updater](https://github.com/luooofan/t3code/releases/tag/frontend-updater) 标签。它标为预发布，避免占用前端的 Latest。每次检查分别比较更新器和 `vX.Y.Z-custom/t3code-web.zip` 的 GitHub SHA-256。同版本重发也会更新。新更新器通过启动检查后替换旧程序，下一次运行生效。
+[发布工作流](../.github/workflows/frontend-updater.yml) 启用时，向 `custom/actions` 推送本目录或工作流的改动会触发测试和发布。停用后重新启用不会补跑之前的推送。旧更新器始终检查独立的 [frontend-updater](https://github.com/luooofan/t3code/releases/tag/frontend-updater) 标签。它标为预发布，避免占用前端的 Latest。每次检查分别比较更新器和 `vX.Y.Z-custom/t3code-web.zip` 的 GitHub SHA-256。同版本重发也会更新。新更新器通过启动检查后替换旧程序，下一次运行生效。
 
 前端在隔离目录校验下载长度、SHA-256、ZIP 路径和 CRC、根目录入口及引用的主要静态文件。macOS 和 Linux 通过系统原子交换目录，文件系统不支持时会停止并保留原版。Windows 不支持非空目录原子交换，使用可恢复的分步改名，可能有短暂空档。安装后校验失败会尝试立即换回旧目录。运行时界面或功能异常需要使用 `rollback` 或恢复内置前端，更新器无法判断交互是否正常。

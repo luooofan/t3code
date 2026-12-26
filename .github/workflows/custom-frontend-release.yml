@@ -75,6 +75,9 @@ jobs:
           APP_VERSION: ${{ needs.plan.outputs.version }}
         run: vp run --filter @t3tools/web build
 
+      - name: Check startup chunk budget
+        run: node apps/web/scripts/verify-eager-chunks.ts
+
       - name: Resolve Playwright version
         id: playwright_version
         run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"

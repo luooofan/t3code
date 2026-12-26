@@ -76,7 +76,7 @@ func setup(t *testing.T, f *fixture) updater {
 	return u
 }
 
-func TestDesktopAndRepublish(t *testing.T) {
+func TestFrontendRepublish(t *testing.T) {
 	f := &fixture{tag: "v0.1.16-custom", name: "t3code-web.zip", body: bundle(t, "v1", "")}
 	u := setup(t, f)
 	version := "0.1.16-nightly.123"
@@ -120,7 +120,7 @@ func TestDesktopAndRepublish(t *testing.T) {
 	f.tag = "v0.1.17-custom"
 	must(t, u.update(version, true))
 	if readStamp(u.live).Version != "0.1.17" {
-		t.Fatal("did not follow local desktop")
+		t.Fatal("did not install the newly published version")
 	}
 }
 
@@ -284,6 +284,19 @@ func TestLinuxDesktopUpgrade(t *testing.T) {
 	if readStamp(u.live).Version != "0.1.18" {
 		t.Fatal("stale marker won over installed package")
 	}
+	// The desktop can update while the archive is in flight.
+	f.tag = "v0.1.19-custom"
+	f.body = bundle(t, "v19", "")
+	must(t, os.WriteFile(dpkg, []byte(`#!/bin/sh
+if [ -e "$0.checked" ]; then echo 'installed 0.1.20'; else
+  : > "$0.checked"
+  echo 'installed 0.1.19'
+fi
+`), 0700))
+	if err := u.update("", true); err == nil || !strings.Contains(err.Error(), "desktop changed") || readStamp(u.live).Version != "0.1.18" {
+		t.Fatalf("should keep the live frontend when the desktop changes during download: %v", err)
+	}
+
 	must(t, os.Remove(dpkg))
 	if err := u.update("", true); err == nil || readStamp(u.live).Version != "0.1.18" {
 		t.Fatal("lost package metadata should not downgrade to 0.1.16")
