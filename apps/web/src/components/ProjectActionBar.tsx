@@ -1,4 +1,4 @@
-import type { ProjectScript } from "@t3tools/contracts";
+import type { ProjectScript } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
 import { EllipsisIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
