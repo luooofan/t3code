@@ -26,15 +26,17 @@ irm https://raw.githubusercontent.com/luooofan/t3code/custom/actions/frontend-up
 
 ## 系统和安装方式
 
-各平台均提供 x64 和 ARM64 二进制。自动检测优先读取官方桌面在后端就绪时写入的 [desktop-last-started-version](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/desktop/src/app/DesktopStartupRecovery.ts)。默认位置为 `~/.t3/userdata/`。磁盘上的应用升级后，请正常启动新版，更新器才能看到新记录。多个安装共用一个记录时跟随最后成功启动的版本。使用自定义 `T3CODE_HOME` 时，在安装前设置同一环境变量，安装器会为后台检查保存它。
+各平台均提供 x64 和 ARM64 二进制。更新器先读取 `~/.t3/userdata/server-runtime.json`，核对进程仍在运行且启动的是桌面版内置后端，才使用其中的 `serverVersion`。独立 CLI、开发服务器和托管服务不参与匹配。使用自定义 `T3CODE_HOME` 时，在安装前设置同一环境变量，安装器会为后台检查保存它。
 
-| 平台    | 桌面安装方式                                                                       | 后台检查                                                                                          |
-| ------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| macOS   | DMG、解压的 .app、Homebrew Cask。首次启动前也尝试读取 Applications 下的 Info.plist | 用户 LaunchAgent，登录时和每小时                                                                  |
-| Windows | 官方 EXE、WinGet、Scoop。首次启动前也检查常见安装目录中的 EXE 版本                 | 任务计划程序中的 T3 Custom Frontend，登录时和每小时                                               |
-| Linux   | .deb、AUR、AppImage、Nix。首次启动前也尝试 dpkg-query 和 pacman                    | systemd 用户定时器，用户服务启动后和每小时。无用户服务时使用 XDG 桌面自启动，下次登录后每小时检查 |
+桌面版未运行或无法核实进程时，更新器查询下表中的本机安装信息。若发现多个不同版本，请打开目标桌面应用后再检查，或使用一次性的 `update --version X.Y.Z`。新版桌面已停止刷新 `desktop-last-started-version`。仅当没有可用的运行和安装信息、没有更新的运行记录或桌面跟踪日志，且不会改变已装前端版本时，才兼容旧记录。
 
-- AppImage 文件名通常没有版本号，Nix 和自定义路径也请先启动一次应用。AUR、Nix 等仍由各自的包管理器升级。更新器不负责升级官方应用。
+| 平台    | 桌面安装方式                                                                 | 后台检查                                                                                          |
+| ------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| macOS   | DMG、解压的 .app、Homebrew Cask。读取系统和用户 Applications 下的 Info.plist | 用户 LaunchAgent，登录时和每小时                                                                  |
+| Windows | 官方 EXE、WinGet、Scoop。读取常见安装目录中的 EXE 产品版本                   | 任务计划程序中的 T3 Custom Frontend，登录时和每小时                                               |
+| Linux   | .deb 和 AUR 查询 dpkg-query 和 pacman，AppImage 和 Nix 检查运行中的桌面应用  | systemd 用户定时器，用户服务启动后和每小时。无用户服务时使用 XDG 桌面自启动，下次登录后每小时检查 |
+
+- 使用 AppImage、Nix 或非标准安装路径时，请在检查期间保持桌面应用运行。AUR、Nix 等仍由各自的包管理器升级。更新器不负责升级官方应用。
 - 仅支持带有 **Use Custom Frontend…** 的桌面稳定版。独立 CLI、浏览器、移动端不能直接选择这个目录。Nightly、预览版和没有匹配 Release 的历史版本不会回退到其他版本。
 - macOS 和 Linux 需要 curl 及 shasum 或 sha256sum。Windows 需要 PowerShell 和任务计划程序。企业设备如果禁止未签名程序或创建计划任务，请联系管理员批准，或在允许的用户调度器中运行下方的 `check`。无 systemd 且不支持 XDG 自启动的 Linux 桌面同样可这样配置。
 - 安装命令使用正常的用户目录。请将前端和更新器放在同一块本地磁盘，避免符号链接、网络盘及权限受限的目录。建议预留至少 1.5 GB。
@@ -68,6 +70,10 @@ $up = "$HOME\.t3\frontend-updater\t3-frontend.exe"
 | `rollback`                | 换回上一版。自动检查暂时跳过刚撤回的同一版本及哈希，直到发布变化或手动更新 |
 | `install`                 | 重新注册定时任务并检查更新                                                 |
 | `uninstall`               | 停止后续自动检查，保留目录以免桌面应用找不到前端                           |
+
+**GitHub API 限流**。如果本机已用 GitHub CLI 登录 github.com，更新器会通过 `gh auth token --hostname github.com` 读取当前凭证。凭证仅在进程内使用，只发给本仓库的 HTTPS Release 元数据接口。下载、重定向和日志都不携带凭证。未安装 CLI、未登录、读取超时或凭证返回 401 时仍可匿名检查。若匿名请求遭到限流，可用 `gh auth login --hostname github.com` 登录后再运行 `update`。
+
+**已装旧版**。旧更新器会在下一次成功检查时从原有的 `frontend-updater` 标签升级自身，之后一次检查才会使用新逻辑。若旧程序一直返回 403，可等待匿名额度恢复，或重新运行上方安装命令。无需重新选择同一个前端目录。
 
 **版本还没跟上**。先看 `status`，确认桌面版本正确。检查 [自动迁移](https://github.com/luooofan/t3code/actions/workflows/custom-frontend-sync.yml) 和 [Releases](https://github.com/luooofan/t3code/releases)。云端和本地各自每小时检查一次，发布时间和设备检查时间之间可能有延迟。若出现 404，请等待对应版本发布。网络或 API 限流错误会在下一轮重试。若旧前端与新版桌面不兼容，可先从 View 菜单切回内置前端，匹配版本可用后重新选择目录。
 

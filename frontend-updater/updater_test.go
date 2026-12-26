@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func must(t *testing.T, err error) {
@@ -77,47 +79,46 @@ func setup(t *testing.T, f *fixture) updater {
 func TestDesktopAndRepublish(t *testing.T) {
 	f := &fixture{tag: "v0.1.16-custom", name: "t3code-web.zip", body: bundle(t, "v1", "")}
 	u := setup(t, f)
-	marker := filepath.Join(u.home, ".t3", "userdata", "desktop-last-started-version")
-	must(t, writeConfig(marker, "0.1.16-nightly.123"))
-	if err := u.update("", true); err == nil || f.downloads.Load() != 0 {
+	version := "0.1.16-nightly.123"
+	if err := u.update(version, true); err == nil || f.downloads.Load() != 0 {
 		t.Fatal("nightly must not pick a stable build")
 	}
-	must(t, writeConfig(marker, "0.1.16\n"))
-	must(t, u.update("", true))
-	must(t, u.update("", true))
+	version = "0.1.16"
+	must(t, u.update(version, true))
+	must(t, u.update(version, true))
 	if f.downloads.Load() != 1 {
 		t.Fatal("unchanged archive downloaded again")
 	}
 	first := readStamp(u.live)
 	f.body = bundle(t, "v2", "")
 	f.corrupt = true
-	if err := u.update("", true); err == nil || readStamp(u.live) != first {
+	if err := u.update(version, true); err == nil || readStamp(u.live) != first {
 		t.Fatal("accepted corrupt body")
 	}
 	f.corrupt = false
-	must(t, u.update("", true))
+	must(t, u.update(version, true))
 	second := readStamp(u.live)
 	if second.Digest == first.Digest || readStamp(u.path("previous")) != first {
 		t.Fatal("missing same-version update or backup")
 	}
 	must(t, u.rollback())
-	must(t, u.update("", true))
+	must(t, u.update(version, true))
 	if readStamp(u.live) != first {
 		t.Fatal("automatic check undid rollback")
 	}
-	must(t, u.update("", false))
+	must(t, u.update(version, false))
 	if readStamp(u.live) != second {
 		t.Fatal("manual retry failed")
 	}
 	must(t, os.Remove(filepath.Join(u.live, "assets", "app.js")))
-	must(t, u.update("", true))
+	must(t, u.update(version, true))
 	must(t, verify(u.live))
-	must(t, writeConfig(marker, "0.1.17"))
-	if err := u.update("", true); err == nil || readStamp(u.live) != second {
+	version = "0.1.17"
+	if err := u.update(version, true); err == nil || readStamp(u.live) != second {
 		t.Fatal("missing release must preserve current files")
 	}
 	f.tag = "v0.1.17-custom"
-	must(t, u.update("", true))
+	must(t, u.update(version, true))
 	if readStamp(u.live).Version != "0.1.17" {
 		t.Fatal("did not follow local desktop")
 	}
@@ -198,5 +199,177 @@ func TestRunningUpdater(t *testing.T) {
 	must(t, u.selfUpdate())
 	if f.downloads.Load() != 1 {
 		t.Fatalf("download count %d", f.downloads.Load())
+	}
+}
+
+func TestDesktopVersionSources(t *testing.T) {
+	u := setup(t, &fixture{})
+	root := t.TempDir()
+	state := filepath.Join(root, "userdata")
+	marker := filepath.Join(state, "desktop-last-started-version")
+	must(t, writeConfig(marker, "0.1.16\n"))
+	for _, tc := range []struct {
+		installed []string
+		want      string
+	}{
+		{nil, "0.1.16"},
+		{[]string{"0.1.18\n", "v0.1.18"}, "0.1.18"},
+		{[]string{"0.1.15"}, "0.1.15"},
+		{[]string{"0.1.17", "0.1.18"}, ""},
+		{[]string{"0.1.18-nightly.123"}, ""},
+	} {
+		got, err := u.installedVersion(state, tc.installed)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Fatalf("installed %v: %q, %v", tc.installed, got, err)
+		}
+	}
+	must(t, writeConfig(filepath.Join(state, "logs", "desktop.trace.ndjson"), "{}"))
+	earlier := time.Unix(100, 0)
+	must(t, os.Chtimes(marker, earlier, earlier))
+	if _, err := u.installedVersion(state, nil); err == nil {
+		t.Fatal("used a marker from before the latest desktop session")
+	}
+
+	for _, cmd := range []string{
+		"/Applications/T3 Code (Beta).app/Contents/Resources/app.asar/apps/server/dist/bin.mjs --bootstrap-fd 3",
+		`"C:\Program Files\T3 Code\resources\server.asar\apps\server\dist\bin.mjs" --bootstrap-fd 3`,
+		"/tmp/.mount_T3/resources/app.asar/apps/server/dist/bin.mjs --bootstrap-fd 3",
+	} {
+		if !isDesktopCommand(cmd) {
+			t.Fatalf("missed packaged desktop: %q", cmd)
+		}
+	}
+	if isDesktopCommand("t3 serve") || isDesktopCommand("/app.asar/apps/server/dist/bin.mjs serve") {
+		t.Fatal("accepted standalone server")
+	}
+	path := filepath.Join(state, "server-runtime.json")
+	for _, tc := range []struct {
+		data string
+		want string
+	}{
+		{`{"pid":42,"serverVersion":"0.1.18"}`, "0.1.18"},
+		{`{"pid":42,"serverVersion":"0.1.19-nightly.1"}`, "0.1.19-nightly.1"},
+		{`{"pid":3,"serverVersion":"0.1.11"}`, ""},
+		{`{"pid":42,"serverVersion":"0.1.11","serviceManaged":true}`, ""},
+		{`{"pid":42,"serverVersion":"0.1.11","devUrl":"http://localhost"}`, ""},
+		{"broken", ""},
+	} {
+		must(t, writeConfig(path, tc.data))
+		if v := runningDesktop(state, func(pid int) bool { return pid == 42 }); v != tc.want {
+			t.Fatalf("got %q for %s", v, tc.data)
+		}
+	}
+}
+
+func TestLinuxDesktopUpgrade(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux package metadata")
+	}
+	f := &fixture{tag: "v0.1.18-custom", name: "t3code-web.zip", body: bundle(t, "v18", "")}
+	u := setup(t, f)
+	root := t.TempDir()
+	must(t, writeConfig(u.path("desktop-home"), root))
+	must(t, writeConfig(filepath.Join(root, "userdata", "desktop-last-started-version"), "0.1.16"))
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("T3CODE_HOME", "")
+	v, err := u.detect()
+	must(t, err)
+	if v != "0.1.16" {
+		t.Fatal("missing legacy desktop home")
+	}
+	dpkg := filepath.Join(bin, "dpkg-query")
+	must(t, os.WriteFile(dpkg, []byte("#!/bin/sh\necho 'installed 0.1.18-1'\n"), 0700))
+	must(t, u.update("", true))
+	if readStamp(u.live).Version != "0.1.18" {
+		t.Fatal("stale marker won over installed package")
+	}
+	must(t, os.Remove(dpkg))
+	if err := u.update("", true); err == nil || readStamp(u.live).Version != "0.1.18" {
+		t.Fatal("lost package metadata should not downgrade to 0.1.16")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReleaseCredentials(t *testing.T) {
+	oldToken, oldClient := githubToken, client
+	t.Cleanup(func() { githubToken, client = oldToken, oldClient })
+	const secret = "test-only-token"
+	var token string
+	githubToken = func() string { return token }
+	var auth []string
+	status := 200
+	c := *client
+	c.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		auth = append(auth, req.Header.Get("Authorization"))
+		if strings.Contains(req.URL.String(), secret) {
+			t.Fatal("token in URL")
+		}
+		resp := &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(secret))}
+		if status == 302 {
+			resp.Header.Set("Location", "https://sub.api.github.com/asset")
+		}
+		status = 200
+		return resp, nil
+	})
+	client = &c
+	for _, tc := range []struct {
+		url      string
+		signedIn bool
+		code     int
+		want     string
+	}{
+		{releaseAPI + updaterTag, false, 200, ""},
+		{releaseAPI + updaterTag, true, 200, "Bearer " + secret},
+		{releaseAPI + "v0.1.18-custom", true, 302, "Bearer " + secret + ","},
+		{releaseAPI + updaterTag, true, 401, "Bearer " + secret + ","},
+		{releaseAPI + updaterTag, true, 403, "Bearer " + secret},
+		{github.downloads + "asset", true, 200, ""},
+		{"https://api.github.com.example.invalid/repos/" + repo + "/releases/tags/x", true, 200, ""},
+		{strings.Replace(releaseAPI, "https:", "http:", 1) + "x", true, 200, ""},
+	} {
+		token = ""
+		if tc.signedIn {
+			token = secret
+		}
+		status = tc.code
+		auth = nil
+		body, err := get(tc.url)
+		if body != nil {
+			body.Close()
+		}
+		if (err != nil) != (tc.code == 403) || (err != nil && strings.Contains(err.Error(), secret)) {
+			t.Fatalf("unexpected error handling for HTTP %d", tc.code)
+		}
+		if len(auth) == 0 || strings.Join(auth, ",") != tc.want {
+			t.Fatalf("credential scope for %s (%d)", tc.url, tc.code)
+		}
+	}
+}
+
+func TestGitHubCLI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	gh := filepath.Join(t.TempDir(), "gh")
+	if readToken(gh) != "" {
+		t.Fatal("missing CLI")
+	}
+	must(t, os.WriteFile(gh, []byte(`#!/bin/sh
+test "$*" = 'auth token --hostname github.com' && test "$GH_PROMPT_DISABLED" = 1 || exit 1
+echo 'warning' >&2
+echo 'test-only-token'
+exit "$GH_TEST_STATUS"
+`), 0700))
+	t.Setenv("GH_TEST_STATUS", "0")
+	if readToken(gh) != "test-only-token" {
+		t.Fatal("failed to read GitHub CLI credentials")
+	}
+	t.Setenv("GH_TEST_STATUS", "1")
+	if readToken(gh) != "" {
+		t.Fatal("used stdout from a failed login")
 	}
 }

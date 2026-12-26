@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,17 +22,88 @@ const updaterTag = "frontend-updater"
 
 type releases struct{ api, downloads string }
 
-var github = releases{"https://api.github.com/repos/" + repo + "/releases/tags/", "https://github.com/" + repo + "/releases/download/"}
-var client = &http.Client{Timeout: 12 * time.Minute}
+const releaseAPI = "https://api.github.com/repos/" + repo + "/releases/tags/"
+
+var github = releases{releaseAPI, "https://github.com/" + repo + "/releases/download/"}
+var client = &http.Client{
+	Timeout: 12 * time.Minute,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// Never forward credentials, even to GitHub subdomains or signed asset URLs.
+		req.Header.Del("Authorization")
+		if len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
+
+func ghExecutable() string {
+	if path, err := exec.LookPath("gh"); err == nil && filepath.IsAbs(path) {
+		return path
+	}
+	// LaunchAgents and systemd user timers often have a minimal PATH.
+	var paths []string
+	switch runtime.GOOS {
+	case "darwin":
+		paths = []string{"/opt/homebrew/bin/gh", "/usr/local/bin/gh"}
+	case "linux":
+		paths = []string{"/usr/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"}
+	case "windows":
+		paths = []string{filepath.Join(os.Getenv("ProgramFiles"), "GitHub CLI", "gh.exe")}
+	}
+	for _, path := range paths {
+		if filepath.IsAbs(path) {
+			if _, err := exec.LookPath(path); err == nil {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
+func readToken(gh string) string {
+	if gh == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gh, "auth", "token", "--hostname", "github.com")
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
+	out, err := cmd.Output()
+	token := strings.TrimSpace(string(out))
+	if err != nil || strings.ContainsAny(token, " \r\n\t") {
+		return ""
+	}
+	return token
+}
+
+var githubToken = sync.OnceValue(func() string { return readToken(ghExecutable()) })
 
 func get(url string) (io.ReadCloser, error) {
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(url, releaseAPI) {
+		if token := githubToken(); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && req.Header.Get("Authorization") != "" {
+		resp.Body.Close()
+		req.Header.Del("Authorization")
+		resp, err = client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: %s (will retry at next check)", url, resp.Status)
+		return nil, fmt.Errorf("%s: HTTP %d (will retry at next check)", url, resp.StatusCode)
 	}
 	return resp.Body, nil
 }
