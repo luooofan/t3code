@@ -2,6 +2,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
+import { stopWebPushForMode } from "../../webPush";
 import { enableSystemNotifications, showSystemNotification } from "../../systemNotifications";
 import {
   hasDesktopNotifications,
@@ -33,6 +34,7 @@ export function useNotificationMode() {
         return;
       }
     }
+    if (!hasDesktopNotifications(value)) stopWebPushForMode();
     updateSettings({ notificationMode: value });
   };
 

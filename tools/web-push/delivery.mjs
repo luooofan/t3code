@@ -52,6 +52,19 @@ export function createDelivery(
   grace = 2000,
 ) {
   const sessions = new Map();
+  // One redacted outcome per paired browser, in memory only. Never log device or session IDs.
+  const outcomes = new Map();
+  function report(sessionId, outcome) {
+    outcomes.set(sessionId, outcome);
+    console.info(
+      "Web Push",
+      new Date().toISOString(),
+      outcome.id?.slice(0, 8) ?? "-",
+      outcome.kind,
+      outcome.status ?? "-",
+      outcome.removed ?? "-",
+    );
+  }
   const rows = new Map();
   const recent = new Map();
   const timers = new Map();
@@ -63,8 +76,12 @@ export function createDelivery(
   const ready = () => access && settings && snapshot;
   const valid = (sessionId) => access && sessions.get(sessionId) > Date.now();
 
-  const forget = (sessionId) => {
-    if (subscriptions.delete(sessionId)) save();
+  const forget = (sessionId, reason = "manual", outcome) => {
+    if (subscriptions.delete(sessionId)) {
+      save();
+      report(sessionId, { ...(outcome ?? { kind: "remove", at: Date.now() }), removed: reason });
+    }
+    if (reason === "access-revoked") outcomes.delete(sessionId);
   };
   function remember(key) {
     recent.set(key, Date.now() + 10 * 60_000);
@@ -91,12 +108,15 @@ export function createDelivery(
     snapshot = settings = access = false;
   }
   async function dispatch(sessionId, device, row, attempt = 0) {
-    if (!ready() || !valid(sessionId) || subscriptions.get(sessionId) !== device) return false;
+    if (!device || !ready() || !valid(sessionId) || subscriptions.get(sessionId) !== device)
+      return false;
     if (row && (rows.get(row.id)?.key !== row.key || !permitted(rows.get(row.id), device)))
       return false;
-    const tag = row ? threadTag(config.environmentId, row.id) : "t3-push-test";
+    const id = NodeCrypto.randomUUID();
+    // Tests must not silently replace a preceding test. Real threads keep their stable tag.
+    const tag = row ? threadTag(config.environmentId, row.id) : "test-" + id.slice(0, 8);
     const data = {
-      id: NodeCrypto.randomUUID(),
+      id,
       tag,
       kind: row?.kind ?? "test",
       locale: device.locale,
@@ -104,20 +124,28 @@ export function createDelivery(
       environmentId: config.environmentId,
       threadId: row?.id,
     };
+    const trace = { id: data.id, kind: row ? "event" : "test", at: Date.now() };
+    const current = () =>
+      subscriptions.get(sessionId) === device && !(outcomes.get(sessionId)?.at > trace.at);
     try {
-      await send(device.subscription, JSON.stringify(data), {
+      const result = await send(device.subscription, JSON.stringify(data), {
         TTL: row ? 300 : 60,
         urgency: "high",
         topic: tag,
         timeout: 8000,
         vapidDetails: config.vapid,
       });
+      if (current()) report(sessionId, { ...trace, status: result?.statusCode });
       return true;
     } catch (error) {
-      const status = error.statusCode;
-      if (subscriptions.get(sessionId) !== device) return false;
-      if (status === 404 || status === 410) forget(sessionId);
-      else if (row && attempt < 2 && (!status || status === 429 || status >= 500)) {
+      if (!current()) return false;
+      const status = Number.isInteger(error.statusCode) ? error.statusCode : 0;
+      if (status === 404 || status === 410) {
+        forget(sessionId, "endpoint-expired", { ...trace, status });
+        return false;
+      }
+      report(sessionId, { ...trace, status });
+      if (row && attempt < 2 && (!status || status === 429 || status >= 500)) {
         const retryAfter = Number(error.headers?.["retry-after"]) || 0;
         const delay = Math.max(5 * (attempt + 1), retryAfter);
         if (delay <= 90) {
@@ -131,7 +159,6 @@ export function createDelivery(
           );
         }
       }
-      console.warn("Push not accepted", Number.isInteger(status) ? status : "transport");
       return false;
     }
   }
@@ -178,7 +205,10 @@ export function createDelivery(
       }
       if (item.type === "clientUpserted") add(item.payload);
       if (item.type === "clientRemoved") sessions.delete(item.payload.sessionId);
-      if (access) for (const id of subscriptions.keys()) if (!valid(id)) forget(id);
+      if (access) {
+        for (const id of subscriptions.keys()) if (!valid(id)) forget(id, "access-revoked");
+        for (const id of outcomes.keys()) if (!valid(id)) outcomes.delete(id);
+      }
     } else if (stream === "subscribeServerConfig") {
       const patch = item.type === "settingsPatched";
       const value =
@@ -219,6 +249,7 @@ export function createDelivery(
     ready,
     valid,
     forget,
+    outcome: (id) => outcomes.get(id),
     test: (id) => dispatch(id, subscriptions.get(id), null),
     // A focused page owns its in-app alert. Background and suspended pages use push.
     route(id, key, focused) {

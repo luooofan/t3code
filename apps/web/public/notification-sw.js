@@ -63,6 +63,55 @@ const labels = {
 };
 const kinds = ["test", "completed", "failed", "approval", "input"];
 
+// This registration only hosts notifications. It never claims pages or intercepts fetches.
+self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
+self.addEventListener("message", (event) => {
+  if (event.data === "t3-push-version") event.ports[0]?.postMessage(2);
+});
+
+// Store a single receipt on this origin, independent of reachability of the Mac.
+// No subscription, route, tag, title, or browser error text belongs in this record.
+function saveReceipt(receipt) {
+  return new Promise((resolve, reject) => {
+    const open = self.indexedDB.open("t3-push-receipts", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("latest");
+    open.onerror = open.onblocked = reject;
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("latest", "readwrite");
+      tx.oncomplete = resolve;
+      tx.onabort = reject;
+      const store = tx.objectStore("latest");
+      const prior = store.get("push");
+      prior.onsuccess = () => {
+        if (!prior.result || prior.result.at <= receipt.at) store.put(receipt, "push");
+      };
+      db.close();
+    };
+  });
+}
+
+function record(event, id, shown) {
+  const receipt = { id, at: Date.now(), stage: "received" };
+  const result = shown.then(
+    () => "shown",
+    (error) => (error?.name === "NotAllowedError" ? "denied" : "failed"),
+  );
+  const write = async () => {
+    await saveReceipt(receipt);
+    const stage = await result;
+    await saveReceipt({ ...receipt, stage });
+    const clients = await windows();
+    for (const client of clients) client.postMessage({ type: "t3-push-receipt" }, []);
+  };
+  event.waitUntil(
+    Promise.race([
+      write().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]),
+  );
+}
+
 self.addEventListener("push", (event) => {
   let data;
   try {
@@ -86,14 +135,26 @@ self.addEventListener("push", (event) => {
       : kind === 0
         ? "/settings/general"
         : "/";
-  event.waitUntil(
-    self.registration.showNotification("T3 Code", {
+  const id =
+    typeof data?.id === "string" && /^[a-f0-9-]{36}$/i.test(data.id)
+      ? data.id
+      : crypto.randomUUID();
+  const display = async () => {
+    await self.registration.showNotification(kind === 0 ? "T3 Code · Web Push" : "T3 Code", {
       body: messages[kind] ?? "T3 Code",
       tag: typeof data?.tag === "string" ? data.tag : "t3-push",
       silent: data?.silent !== false,
-      data: { id: typeof data?.id === "string" ? data.id : crypto.randomUUID(), href },
-    }),
-  );
+      data: { id, href },
+    });
+  };
+  // Call WebKit immediately. Neither diagnostics nor a network request gates display.
+  const shown = display();
+  event.waitUntil(shown);
+  try {
+    if (self.indexedDB) record(event, id, shown);
+  } catch {
+    // Storage access may be denied. The notification is already in flight.
+  }
 });
 
 async function windows() {

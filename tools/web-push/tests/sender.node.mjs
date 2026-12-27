@@ -241,28 +241,29 @@ NodeTest.test(
       subscriptions: new Map(),
       save: () => {},
     };
-    const service = createDelivery(state);
+    const service = createDelivery(state, async () => ({ statusCode: 201 }));
     service.ingest("subscribeAuthAccess", access);
     service.ingest("subscribeServerConfig", { type: "snapshot", config: { settings: {} } });
     service.ingest("orchestration.subscribeShell", { kind: "snapshot", snapshot: { threads: [] } });
     const push = await serve(createApi(state, service), t);
-    const post = async (path, body, headers = {}) =>
-      (
-        await fetch(push + "/_t3-push/" + path, {
-          method: "POST",
-          headers: {
-            origin,
-            cookie: "t3_session=ok",
-            "content-type": "application/json",
-            ...headers,
-          },
-          body: JSON.stringify({ environmentId: "env", ...body }),
-        })
-      ).status;
+    const request = async (path, body, headers = {}) =>
+      fetch(push + "/_t3-push/" + path, {
+        method: "POST",
+        headers: {
+          origin,
+          cookie: "t3_session=ok",
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify({ environmentId: "env", ...body }),
+      });
+    const post = async (...args) => (await request(...args)).status;
+    const status = async (body = {}) => (await request("status", body)).json();
     const data = { ...prefs, subscription: subscription() };
     NodeAssert.equal(await post("status", {}, { origin: "https://bad.example" }), 403);
     NodeAssert.equal(await post("subscribe", data, { cookie: "t3_session=invalid" }), 401);
     NodeAssert.equal(await post("subscribe", { ...data, environmentId: "other" }), 409);
+    data.revision = (await status()).revision;
     NodeAssert.equal(
       await post("subscribe", {
         ...data,
@@ -271,10 +272,44 @@ NodeTest.test(
       400,
     );
     NodeAssert.equal(await post("subscribe", data), 200);
-    NodeAssert.equal(await post("preferences", { ...prefs, sound: true }), 200);
+    const first = await status(data);
+    NodeAssert.equal(first.matches, true);
+    NodeAssert.equal((await status({ subscription: subscription() })).matches, false);
+    NodeAssert.equal((await status()).active, true);
+    NodeAssert.equal(
+      await post("preferences", { ...prefs, revision: first.revision, sound: true }),
+      200,
+    );
     NodeAssert.equal(state.subscriptions.get("browser").sound, true);
-    NodeAssert.equal(await post("unsubscribe", {}), 200);
+    NodeAssert.equal(await post("unsubscribe", {}), 409);
+    NodeAssert.equal(
+      await post("unsubscribe", { revision: first.revision, reason: "manual" }),
+      200,
+    );
     NodeAssert.equal(state.subscriptions.size, 0);
+    const cleared = await status();
+    NodeAssert.equal(cleared.outcome.removed, "manual");
+    NodeAssert.equal(await post("subscribe", data), 409);
+    NodeAssert.equal(await post("subscribe", { ...data, revision: cleared.revision }), 200);
+    const second = await status(data);
+    NodeAssert.notEqual(first.revision, second.revision);
+    for (const path of ["unsubscribe", "test", "preferences", "subscribe"]) {
+      NodeAssert.equal(
+        await post(path, { ...data, revision: first.revision, reason: "mode" }),
+        409,
+      );
+    }
+    NodeAssert.equal((await status()).active, true);
+    const result = await (await request("test", { revision: second.revision })).json();
+    NodeAssert.equal(result.accepted, true);
+    NodeAssert.equal(result.outcome.status, 201);
+    NodeAssert.equal(result.outcome.id, (await status()).outcome.id);
+    NodeAssert.equal(await post("test", { revision: second.revision }), 429);
+    NodeAssert.equal(
+      await post("unsubscribe", { revision: second.revision, reason: "permission" }),
+      200,
+    );
+    NodeAssert.equal((await status()).outcome.removed, "permission");
   },
 );
 
@@ -297,5 +332,54 @@ NodeTest.test(
     refresh();
     tick();
     NodeAssert.equal(sent.length, 1);
+  },
+);
+
+NodeTest.test(
+  "late expiry cannot remove a replacement, and only redacted results survive",
+  async (t) => {
+    const pending = Promise.withResolvers();
+    let staleRequest = true;
+    const { delivery, subscriptions, device } = harness(t, async () => {
+      if (staleRequest) return pending.promise;
+      throw Object.assign(new Error("private"), { statusCode: 404 });
+    });
+    const stale = delivery.test("browser");
+    const newer = { ...device, subscription: subscription() };
+    subscriptions.set("browser", newer);
+    pending.reject(Object.assign(new Error("private"), { statusCode: 410 }));
+    NodeAssert.equal(await stale, false);
+    NodeAssert.equal(subscriptions.get("browser"), newer);
+    NodeAssert.equal(delivery.outcome("browser"), undefined);
+    staleRequest = false;
+    NodeAssert.equal(await delivery.test("browser"), false);
+    NodeAssert.equal(subscriptions.size, 0);
+    const result = delivery.outcome("browser");
+    NodeAssert.deepEqual(Object.keys(result).sort(), ["at", "id", "kind", "removed", "status"]);
+    NodeAssert.equal(result.removed, "endpoint-expired");
+    NodeAssert.equal(result.status, 404);
+  },
+);
+
+NodeTest.test(
+  "remote tests do not replace one another and expose only the matching provider result",
+  async (t) => {
+    const packets = [];
+    const { delivery } = harness(t, async (_sub, payload, options) => {
+      const data = JSON.parse(payload);
+      NodeAssert.equal(data.kind, "test");
+      NodeAssert.equal(options.topic, data.tag);
+      NodeAssert.equal(options.TTL, 60);
+      packets.push(data);
+      return { statusCode: 201 };
+    });
+    for (let i = 0; i < 2; i++) {
+      NodeAssert.equal(await delivery.test("browser"), true);
+      const trace = delivery.outcome("browser");
+      NodeAssert.equal(trace.id, packets[i].id);
+      NodeAssert.deepEqual(Object.keys(trace).sort(), ["at", "id", "kind", "status"]);
+      NodeAssert.equal(trace.status, 201);
+    }
+    NodeAssert.notEqual(packets[0].tag, packets[1].tag);
   },
 );

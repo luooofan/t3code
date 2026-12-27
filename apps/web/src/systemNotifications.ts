@@ -33,7 +33,7 @@ function serviceWorkers() {
 async function activateWorker(container: ServiceWorkerContainer) {
   // Registering the same script and scope reuses the registration. "ready" waits
   // for a worker covering this page, which this one deliberately never does.
-  const registration = await container.register(WORKER, { scope: SCOPE });
+  const registration = await container.register(WORKER, { scope: SCOPE, updateViaCache: "none" });
   const worker = registration.active ?? registration.installing ?? registration.waiting;
   if (!worker || typeof registration.showNotification !== "function") throw new Error();
   if (worker.state !== "activated") {
@@ -63,6 +63,65 @@ export async function notificationRegistration() {
   });
   active = await registering;
   return active;
+}
+
+// A matching script URL is not proof that the active worker contains a push listener.
+// On upgrade register() may resolve to the older, click-only worker.
+function handlesPush(worker: ServiceWorker | null) {
+  if (!worker || worker.state !== "activated") return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    const finish = (ok: boolean) => {
+      port1.close();
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 1500);
+    port1.onmessage = (event) => finish(event.data === 2);
+    try {
+      worker.postMessage("t3-push-version", [port2]);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function verifyPushWorker() {
+  const registration = await notificationRegistration();
+  if (
+    registration.scope !== new URL(SCOPE, window.location.origin).href ||
+    !registration.pushManager
+  )
+    throw new Error("Wrong notification registration");
+  const prior = registration.active;
+  if ((await handlesPush(prior)) && registration.active === prior) return registration;
+  if (!registration.installing && !registration.waiting) await registration.update();
+  const worker = registration.installing ?? registration.waiting ?? registration.active;
+  if (!worker) throw new Error("Worker missing");
+  if (worker.state !== "activated" && worker.state !== "redundant") {
+    await new Promise<void>((resolve) => {
+      const changed = () => {
+        if (worker.state === "activated" || worker.state === "redundant") {
+          worker.removeEventListener("statechange", changed);
+          resolve();
+        }
+      };
+      worker.addEventListener("statechange", changed);
+      changed();
+    });
+  }
+  const current = registration.active;
+  if (!(await handlesPush(current)) || registration.active !== current)
+    throw new Error("Push worker did not respond");
+  return registration;
+}
+
+export function pushRegistration() {
+  return withTimeout(verifyPushWorker());
+}
+
+export function readPushSubscription(registration: ServiceWorkerRegistration) {
+  return withTimeout(registration.pushManager.getSubscription());
 }
 
 async function withTimeout<T>(operation: Promise<T>) {

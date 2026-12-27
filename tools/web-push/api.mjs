@@ -71,6 +71,22 @@ async function sessionId(req, config) {
 
 export function createApi({ config, subscriptions, save }, delivery) {
   const lastTest = new Map();
+  const lastCheck = new Map();
+  // A version names an exact subscription generation, even when WebKit reuses an endpoint.
+  // Older, unversioned clients must never be able to delete a replacement on focus.
+  const versions = new Map();
+  function version(id, device) {
+    const prior = versions.get(id);
+    if (device) {
+      versions.delete(id);
+      device.revision ??= NodeCrypto.randomUUID();
+      return device.revision;
+    }
+    if (prior) return prior;
+    const revision = NodeCrypto.randomUUID();
+    versions.set(id, revision);
+    return revision;
+  }
   const handle = async (req) => {
     if (req.url === "/health" && req.method === "GET") return { ready: delivery.ready() };
     requireValid(
@@ -92,8 +108,33 @@ export function createApi({ config, subscriptions, save }, delivery) {
     const current = subscriptions.get(id);
     const active = !!current;
     const environmentId = config.environmentId;
+    const revision = version(id, current);
     if (req.url === "/_t3-push/status") {
+      const local = body.subscription;
+      const saved = current?.subscription;
+      const device = ["default", "denied", "worker", "unreadable", "present", "missing"].includes(
+        body.device,
+      )
+        ? body.device
+        : "unknown";
+      const matches = !!(
+        saved &&
+        local &&
+        saved.endpoint === local.endpoint &&
+        saved.keys.p256dh === local.keys?.p256dh &&
+        saved.keys.auth === local.keys?.auth
+      );
+      const state = [device, active ? "saved" : "absent", matches ? "matched" : "unconfirmed"].join(
+        " ",
+      );
+      if (lastCheck.get(id) !== state) {
+        console.info("Web Push", new Date().toISOString(), "check", state);
+        lastCheck.set(id, state);
+      }
       return {
+        revision,
+        matches,
+        outcome: delivery.outcome(id),
         environmentId,
         publicKey: config.vapid.publicKey,
         active,
@@ -101,9 +142,12 @@ export function createApi({ config, subscriptions, save }, delivery) {
       };
     }
     requireValid(body.environmentId === environmentId, 409);
+    if (req.url !== "/_t3-push/route") requireValid(body.revision === revision, 409);
     if (req.url === "/_t3-push/unsubscribe") {
-      delivery.forget(id);
-      return { active: false };
+      requireValid(["manual", "mode", "permission"].includes(body.reason));
+      delivery.forget(id, body.reason);
+      versions.delete(id);
+      return { active: false, revision: version(id) };
     }
     requireValid(delivery.ready() && delivery.valid(id), 503);
     switch (req.url) {
@@ -112,9 +156,10 @@ export function createApi({ config, subscriptions, save }, delivery) {
         for (const [owner, device] of subscriptions) {
           requireValid(owner === id || device.subscription.endpoint !== subscription.endpoint, 409);
         }
-        subscriptions.set(id, { subscription, ...preferences(body) });
+        const device = { subscription, ...preferences(body), revision: NodeCrypto.randomUUID() };
+        subscriptions.set(id, device);
         save();
-        return { active: true };
+        return { active: true, revision: version(id, device) };
       }
       case "/_t3-push/preferences": {
         if (current) {
@@ -136,8 +181,9 @@ export function createApi({ config, subscriptions, save }, delivery) {
         const now = Date.now();
         requireValid(!(lastTest.get(id) > now), 429);
         lastTest.set(id, now + 10_000);
-        requireValid(await delivery.test(id), 502);
-        return { accepted: true };
+        const accepted = await delivery.test(id);
+        requireValid(accepted, subscriptions.has(id) ? 502 : 410);
+        return { accepted: true, outcome: delivery.outcome(id) };
       }
       default:
         requireValid(false, 404);

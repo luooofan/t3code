@@ -22,7 +22,11 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
-import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
+import {
+  getClientSettings,
+  subscribeClientSettings,
+  subscribeClientSettingsHydration,
+} from "../hooks/useSettings";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
@@ -667,11 +671,20 @@ export function startThreadNotifications(
     }
   });
   const refreshPush = () => syncWebPush(scopedProjectKeys, true);
+  const visible = () => {
+    if (document.visibilityState === "visible") refreshPush();
+  };
+  const stopHydration = subscribeClientSettingsHydration(refreshPush);
+  document.addEventListener("visibilitychange", visible);
+  window.addEventListener("pageshow", refreshPush);
   window.addEventListener("online", refreshPush);
   window.addEventListener("focus", refreshPush);
   onSettings();
 
   return () => {
+    stopHydration();
+    document.removeEventListener("visibilitychange", visible);
+    window.removeEventListener("pageshow", refreshPush);
     window.removeEventListener("online", refreshPush);
     window.removeEventListener("focus", refreshPush);
     unsubscribeSettings();
