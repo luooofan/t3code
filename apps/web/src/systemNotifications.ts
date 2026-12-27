@@ -54,7 +54,7 @@ async function activateWorker(container: ServiceWorkerContainer) {
 let active: ServiceWorkerRegistration | undefined;
 let registering: Promise<ServiceWorkerRegistration> | undefined;
 
-export async function notificationRegistration() {
+async function notificationRegistration() {
   if (active?.active?.state === "activated") return active;
   const container = serviceWorkers();
   if (!container) throw new Error();
