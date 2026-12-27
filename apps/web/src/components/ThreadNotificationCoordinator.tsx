@@ -32,11 +32,18 @@ import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
+  notificationDelivery,
   playNotificationSound,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
+import {
+  listenForSystemNotifications,
+  showSystemNotification,
+  type SystemNotification,
+} from "../systemNotifications";
+import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
   resolveThreadListStatus,
@@ -101,7 +108,7 @@ export function startThreadNotifications(
     {
       environmentId: EnvironmentId;
       threadId: ThreadId;
-      notification: Notification;
+      notification: SystemNotification;
       visitedAtMs: number;
     }
   >();
@@ -136,7 +143,7 @@ export function startThreadNotifications(
   };
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
-  const forgetNotification = (tag: string, notification: Notification) => {
+  const forgetNotification = (tag: string, notification: SystemNotification) => {
     if (pending.get(tag)?.notification !== notification) return;
     pending.delete(tag);
     if (badged.delete(tag)) setNotificationBadge(badged.size);
@@ -144,7 +151,7 @@ export function startThreadNotifications(
   const trackNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
-    notification: Notification,
+    notification: SystemNotification,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
     pending.get(tag)?.notification.close();
@@ -156,9 +163,6 @@ export function startThreadNotifications(
     });
     badged.add(tag);
     setNotificationBadge(badged.size);
-    if (macDesktop) {
-      notification.addEventListener("close", () => forgetNotification(tag, notification));
-    }
   };
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
     const tag = threadNotificationTag(environmentId, thread.id);
@@ -289,11 +293,13 @@ export function startThreadNotifications(
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
-    if (hasNotificationSound(mode)) {
+    const looking = document.visibilityState === "visible" && document.hasFocus();
+    const delivery = notificationDelivery(mode, looking);
+    const playSound = () =>
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
-    }
+    if (delivery.pageSound) playSound();
     const threadRef = { environmentId, threadId: thread.id };
     // A thread watched in its own focused window needs no toast or OS notification.
     if (isThreadPopoutFocused(threadRef)) return;
@@ -304,8 +310,7 @@ export function startThreadNotifications(
       });
     if (
       inAppNotificationsEnabled &&
-      document.visibilityState === "visible" &&
-      document.hasFocus() &&
+      looking &&
       // The main window has only a placeholder for a popped-out thread.
       (!isOnScreen(environmentId, thread) || isThreadPoppedOut(threadRef))
     ) {
@@ -342,36 +347,38 @@ export function startThreadNotifications(
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
-      return;
+    if (!delivery.system) return;
     const windows = isWindowsPlatform(navigator.platform);
     const tag = threadNotificationTag(environmentId, thread.id);
-    try {
-      const notification = new Notification(title, {
+    const notification = showSystemNotification(
+      {
+        title,
         body: thread.title,
-        // Closing the previous banner must not withdraw its replacement with the same native ID.
+        // Windows and macOS can withdraw a replacement with the same native ID.
         tag: windows || macDesktop ? `${tag}-${(notificationSequence += 1)}` : tag,
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
+        sound: delivery.systemSound,
         requireInteraction: kind === "completion" && windows,
-      });
-      trackNotification(environmentId, thread, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        forgetNotification(tag, notification);
-        if (revealThreadPopout(threadRef)) return;
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        openThread();
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
+        href: () =>
+          router.buildLocation({ to: "/$environmentId/$threadId", params: threadRef }).href,
+        onClick: () => {
+          notification.close();
+          forgetNotification(tag, notification);
+          if (revealThreadPopout(threadRef)) return;
+          window.focus();
+          void window.desktopBridge?.revealWindow().catch(() => undefined);
+          openThread();
+        },
+        ...(macDesktop ? { onClose: () => forgetNotification(tag, notification) } : {}),
+      },
+      m,
+    );
+    trackNotification(environmentId, thread, notification);
+    void notification.shown.then((error) => {
+      if (!error || pending.get(tag)?.notification !== notification) return;
+      forgetNotification(tag, notification);
+      if (!window.desktopBridge) toastManager.add({ type: "error", title: error });
+      if (delivery.systemSound) playSound();
+    });
   };
 
   const observeThreads = (
@@ -626,6 +633,23 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
+  // Clicks can outlive the page that posted the notification, including its callbacks.
+  const selectGuide = (url: URL) => {
+    if (url.pathname !== "/pull-requests") return;
+    const key = new URLSearchParams(url.hash.slice(1)).get("t3-guide");
+    if (key) useGuideRunStore.getState().showPageDetailTab(key, "guide");
+  };
+  if (!window.desktopBridge) selectGuide(new URL(location.href));
+  const stopNotificationMessages = listenForSystemNotifications(
+    (url) => {
+      selectGuide(url);
+      void router.navigate({ href: url.pathname + url.search });
+    },
+    (tag, id) => {
+      const entry = pending.get(tag);
+      if (entry?.notification.id === id) forgetNotification(tag, entry.notification);
+    },
+  );
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadNotifications);
   const unsubscribePanel = useRightPanelStore.subscribe((state, previous) => {
     if (state.byThreadKey === previous.byThreadKey) return;
@@ -641,6 +665,7 @@ export function startThreadNotifications(
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
+    stopNotificationMessages();
     unsubscribeRoute();
     unsubscribePanel();
     for (const entry of watched.values()) entry.unsubscribe();

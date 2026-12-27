@@ -1,5 +1,10 @@
 import { mSource } from "gt-react";
-import type { AnyRouter } from "@tanstack/react-router";
+import {
+  createRouter,
+  createRootRoute,
+  createMemoryHistory,
+  type AnyRouter,
+} from "@tanstack/react-router";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type { PullRequestReviewGuideResult } from "@t3tools/contracts/pullRequestReviewGuide";
@@ -9,6 +14,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { guideRunKey, useGuideRunStore } from "./guideRunStore";
 import { startGuideRunNotifications } from "./PullRequestGuideRunCoordinator";
 
@@ -42,7 +48,7 @@ const running = {
 } as unknown as PullRequestReviewGuideResult;
 const idle = { guide: null, run: null } as unknown as PullRequestReviewGuideResult;
 
-function setup() {
+function setup(router = { navigate: vi.fn() } as unknown as AnyRouter) {
   useGuideRunStore.setState({ watches: {} });
   const registry = AtomRegistry.make();
   const refresh = vi.spyOn(registry, "refresh");
@@ -50,11 +56,7 @@ function setup() {
     refresh.mock.calls.flatMap(([atom]) =>
       [1, 2].filter((number) => atom === guideAtom(`${environmentId}:${number}`)).map(String),
     );
-  const stop = startGuideRunNotifications(
-    registry,
-    { navigate: vi.fn() } as unknown as AnyRouter,
-    mSource,
-  );
+  const stop = startGuideRunNotifications(registry, router, mSource);
   const watch = (number: number, since = 0) =>
     useGuideRunStore.getState().watch({
       environmentId,
@@ -151,3 +153,68 @@ it("lets a status read slower than the poll interval finish", async () => {
   expect(useGuideRunStore.getState().watches[key]).toBe(undefined);
   stop();
 });
+
+it.each(["Review guide ready", "Review guide failed"])(
+  "links %s to the right environment, project, host and guide tab",
+  async (expectedTitle) => {
+    const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+    const { registry, stop } = setup(router);
+    const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => {});
+    const registration = { active: { state: "activated" }, showNotification };
+    const prior = getClientSettings();
+    using _cleanup = {
+      [Symbol.dispose]() {
+        stop();
+        registration.active.state = "redundant";
+        registry.dispose();
+        __setClientSettingsForTests(prior);
+        vi.unstubAllGlobals();
+      },
+    };
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("Notification", { permission: "granted" });
+    vi.stubGlobal("navigator", {
+      userAgent: "iPad",
+      serviceWorker: { register: async () => registration },
+    });
+    vi.stubGlobal("document", { visibilityState: "hidden" });
+    __setClientSettingsForTests({ ...prior, notificationMode: "notifications" });
+    const ref = { ...reference(1), host: "git.example" };
+    const key = guideRunKey(environmentId, ref);
+    const atom = guideAtom(`${environmentId}:1`);
+    registry.set(atom, AsyncResult.success(running));
+    useGuideRunStore.getState().watch({
+      environmentId,
+      reference: ref,
+      title: "Review",
+      since: 0,
+      previousGuideAt: null,
+      previousFailedAt: null,
+    });
+    registry.set(
+      atom,
+      AsyncResult.success(
+        (expectedTitle === "Review guide ready"
+          ? { guide: { generatedAt: "2026-12-01T00:00:00.000Z" }, run: null }
+          : {
+              guide: null,
+              run: { _tag: "Failed", failedAt: "2026-12-01T00:00:00.000Z", detail: "error" },
+            }) as unknown as PullRequestReviewGuideResult,
+      ),
+    );
+    await vi.waitFor(() => expect(showNotification).toHaveBeenCalledOnce());
+    const [title, options] = showNotification.mock.calls[0]!;
+    expect(title).toBe(expectedTitle);
+    expect(options.silent).toBe(true);
+    const url = new URL(options.data.href, "https://app.test");
+    expect(url.pathname).toBe("/pull-requests");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      selectedEnvironmentId: environmentId,
+      selectedProjectId: ref.projectId,
+      selectedHost: ref.host,
+      repository: ref.repository,
+      number: "1",
+    });
+    expect(new URLSearchParams(url.hash.slice(1)).get("t3-guide")).toBe(key);
+  },
+);

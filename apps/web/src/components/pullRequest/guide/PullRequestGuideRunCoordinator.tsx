@@ -5,10 +5,11 @@ import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { showSystemNotification } from "~/systemNotifications";
 import { getClientSettings } from "~/hooks/useSettings";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
-  hasDesktopNotifications,
+  notificationDelivery,
   hasNotificationSound,
   playNotificationSound,
 } from "~/threadNotifications";
@@ -99,26 +100,27 @@ function watchGuideRun(
       watch.title ??
       observedPullRequestTitle(registry, watch.environmentId, watch.reference) ??
       `${watch.reference.repository} #${watch.reference.number}`;
+    const route = () => ({
+      to: "/pull-requests" as const,
+      search: {
+        ...readPullRequestListPreferences(),
+        repository: watch.reference.repository,
+        number: watch.reference.number,
+        selectedProjectId: watch.reference.projectId,
+        selectedEnvironmentId: watch.environmentId,
+        ...(watch.reference.host === undefined ? {} : { selectedHost: watch.reference.host }),
+      },
+    });
     const open = () => {
       useGuideRunStore.getState().showPageDetailTab(runKey, "guide");
-      void router.navigate({
-        to: "/pull-requests",
-        search: {
-          ...readPullRequestListPreferences(),
-          repository: watch.reference.repository,
-          number: watch.reference.number,
-          selectedProjectId: watch.reference.projectId,
-          selectedEnvironmentId: watch.environmentId,
-          ...(watch.reference.host === undefined ? {} : { selectedHost: watch.reference.host }),
-        },
-      });
+      void router.navigate(route());
     };
-    const mode = getClientSettings().notificationMode;
-    if (hasNotificationSound(mode)) {
+    const delivery = notificationDelivery(getClientSettings().notificationMode, looking);
+    const playSound = () =>
       void playNotificationSound(failure === null ? "completion" : "input", () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
-    }
+    if (delivery.pageSound) playSound();
     if (looking) {
       const toastId = toastManager.add({
         type: failure === null ? "success" : "error",
@@ -143,22 +145,28 @@ function watchGuideRun(
       });
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
-      return;
-    try {
-      const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
-      notification.addEventListener("click", () => {
-        notification.close();
-        window.focus();
-        open();
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
+    if (!delivery.system) return;
+    const notification = showSystemNotification(
+      {
+        title,
+        body,
+        tag: `guide:${runKey}`,
+        sound: delivery.systemSound,
+        href: () =>
+          router.buildLocation({ ...route(), hash: `t3-guide=${encodeURIComponent(runKey)}` }).href,
+        onClick: () => {
+          notification.close();
+          window.focus();
+          open();
+        },
+      },
+      m,
+    );
+    void notification.shown.then((error) => {
+      if (!error || window.desktopBridge) return;
+      toastManager.add({ type: "error", title: error });
+      if (delivery.systemSound) playSound();
+    });
   };
   const unsubscribe = registry.subscribe(
     atom,

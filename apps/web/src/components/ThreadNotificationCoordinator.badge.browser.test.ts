@@ -63,6 +63,9 @@ vi.mock(import("../state/threads"), async (original) => {
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
+      get hiddenThreadKeysAtom() {
+        return hiddenKeysAtom;
+      },
       get delegatedUnderParentAtom() {
         return noDelegatedAtom as never;
       },
@@ -110,6 +113,7 @@ let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const hiddenKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -256,6 +260,9 @@ function setup() {
   const router = {
     state: { matches: [route] },
     navigate: state.navigate,
+    buildLocation: ({ params }: { params: { environmentId: string; threadId: string } }) => ({
+      href: `/${params.environmentId}/${params.threadId}`,
+    }),
     subscribe: (_event: string, listener: () => void) => {
       routeListeners.add(listener);
       return () => routeListeners.delete(listener);
@@ -677,3 +684,68 @@ it.each(["macOS notification", "toast"])(
     else expect(TestNotification.sent[0]!.close).toHaveBeenCalledOnce();
   },
 );
+
+it("replaces mobile alerts, ignores stale closes and routes clicks even after restart", async () => {
+  using _ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+  const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => {});
+  const getNotifications = vi.fn(async () => [] as Notification[]);
+  const serviceWorker = Object.assign(new EventTarget(), {
+    register: async () => ({ active: { state: "activated" }, showNotification, getNotifications }),
+  });
+  using _worker = vi
+    .spyOn(navigator, "serviceWorker", "get")
+    .mockReturnValue(serviceWorker as unknown as ServiceWorkerContainer);
+  const send = (type: string, options: NotificationOptions) => {
+    const ack = vi.fn();
+    serviceWorker.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: { scriptURL: new URL("/notification-sw.js", location.origin).href },
+        origin: location.origin,
+        ports: [{ postMessage: ack }],
+        data: { type, tag: options.tag, ...options.data },
+      }),
+    );
+    return ack;
+  };
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  registry.set(hiddenKeysAtom, new Set(["one\u0000thread"]));
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  state.shells.set("two", shell({ hasPendingUserInput: true }));
+  await vi.waitFor(() => expect(showNotification).toHaveBeenCalledOnce());
+  const [title, first] = showNotification.mock.calls[0]!;
+  expect(title).toBe("Input needed");
+  expect(first).toMatchObject({ silent: false, data: { href: "/two/thread" } });
+  state.shells.set("two", shell({ latestTurn: { ...thread.latestTurn, state: "error" } }));
+  await vi.waitFor(() => expect(showNotification).toHaveBeenCalledTimes(2));
+  const [failure, replacement] = showNotification.mock.calls[1]!;
+  expect(failure).toBe("Thread failed");
+  expect(replacement.tag).toBe(first.tag);
+  expect(replacement.data.id).not.toBe(first.data.id);
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(TestNotification.sent).toHaveLength(0);
+  send("t3-close", first);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  send("t3-open", { ...replacement, data: { ...replacement.data, href: "//other.invalid" } });
+  expect(state.navigate).not.toHaveBeenCalled();
+  send("t3-close", replacement);
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+  await app[Symbol.asyncDispose]();
+  await using restarted = setup();
+  restarted.start();
+  expect(send("t3-open", replacement)).toHaveBeenCalledWith(true);
+  expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/two/thread" });
+});
+
+it("keeps a focused thread event in-app and still plays the requested sound", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  focused = true;
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledOnce());
+  expect(state.sound).toHaveBeenCalledOnce();
+  expect(TestNotification.sent).toHaveLength(0);
+});

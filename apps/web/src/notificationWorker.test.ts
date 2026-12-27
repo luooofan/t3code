@@ -1,0 +1,51 @@
+// oxlint-disable effecttsgo/node-builtin-import -- run the exact public worker in an isolated worker global.
+import * as NodeFS from "node:fs";
+import * as NodeVM from "node:vm";
+import { expect, it, vi } from "vite-plus/test";
+
+it("routes only same-origin notifications, reuses the editor and opens a deep link if closed", async () => {
+  const origin = "https://app.test";
+  const openWindow = vi.fn();
+  const focus = vi.fn(async () => {});
+  const postMessage = vi.fn((_message: unknown, ports: MessagePort[]) =>
+    ports[0]?.postMessage(true),
+  );
+  const windows = [{ url: origin, frameType: "top-level", focus, postMessage }];
+  const worker = Object.assign(new EventTarget(), {
+    location: new URL(origin),
+    clients: { matchAll: async () => windows, openWindow },
+  });
+  NodeVM.runInNewContext(
+    NodeFS.readFileSync(new URL("../public/notification-sw.js", import.meta.url), "utf8"),
+    {
+      self: worker,
+      URL,
+      MessageChannel,
+      setTimeout,
+      clearTimeout,
+    },
+  );
+  const click = async (href: string) => {
+    const notification = { tag: "thread", data: { id: "new", href }, close: vi.fn() };
+    const waitUntil = vi.fn<(_: Promise<void>) => void>();
+    worker.dispatchEvent(
+      Object.assign(new Event("notificationclick"), { notification, waitUntil }),
+    );
+    await waitUntil.mock.calls[0]![0];
+  };
+  await click("//other.test/path");
+  expect(postMessage).not.toHaveBeenCalled();
+  expect(openWindow).not.toHaveBeenCalled();
+  await click("/env/thread");
+  expect(focus).toHaveBeenCalledOnce();
+  expect(postMessage.mock.calls[0]![0]).toMatchObject({
+    type: "t3-open",
+    href: origin + "/env/thread",
+    id: "new",
+  });
+  expect(openWindow).not.toHaveBeenCalled();
+  windows.length = 0;
+  const guide = "/pull-requests?repository=a%2Fb&number=42#t3-guide=run";
+  await click(guide);
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(origin + guide);
+});
