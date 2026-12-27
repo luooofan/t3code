@@ -51,9 +51,8 @@ export function WebPushSettings() {
       }
     } catch {
       setMessage(gt`Web Push failed. Check permissions and the Mac service, then retry.`);
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   return (
     <SettingsRow
