@@ -1,4 +1,101 @@
-// This worker only handles notifications already posted by an open page.
+// A suspended page cannot supply translations or validate a URL. Use only generic
+// labels and build the destination here, even when the LAN is unreachable.
+const labels = {
+  de: [
+    "Testbenachrichtigung",
+    "Thread abgeschlossen",
+    "Thread fehlgeschlagen",
+    "Genehmigung erforderlich",
+    "Eingabe nötig",
+  ],
+  en: ["Test notification", "Thread completed", "Thread failed", "Approval needed", "Input needed"],
+  es: [
+    "Probar notificación",
+    "Hilo completado",
+    "El hilo falló",
+    "Se necesita aprobación",
+    "Se necesita una respuesta",
+  ],
+  fr: [
+    "Tester les notifications",
+    "Fil terminé",
+    "Échec du fil",
+    "Approbation requise",
+    "Réponse requise",
+  ],
+  ja: [
+    "通知をテスト",
+    "スレッドが完了しました",
+    "スレッドが失敗しました",
+    "承認が必要です",
+    "入力が必要です",
+  ],
+  ko: ["알림 테스트", "스레드 완료됨", "스레드 실패", "승인 필요", "입력 필요"],
+  pl: [
+    "Testuj powiadomienie",
+    "Wątek ukończony",
+    "Wątek nie powiódł się",
+    "Wymagane zatwierdzenie",
+    "Wymagane dane",
+  ],
+  "pt-BR": [
+    "Testar notificação",
+    "Thread concluída",
+    "A thread falhou",
+    "Aprovação necessária",
+    "Resposta necessária",
+  ],
+  ru: [
+    "Проверить уведомление",
+    "Тред завершён",
+    "Ошибка в треде",
+    "Нужно подтверждение",
+    "Нужен ввод",
+  ],
+  sv: [
+    "Testa notis",
+    "Tråden slutfördes",
+    "Tråden misslyckades",
+    "Godkännande behövs",
+    "Input behövs",
+  ],
+  zh: ["测试通知", "会话已完成", "会话失败", "需要批准", "需要输入"],
+};
+const kinds = ["test", "completed", "failed", "approval", "input"];
+
+self.addEventListener("push", (event) => {
+  let data;
+  try {
+    data = event.data?.json();
+  } catch {
+    // Every visible-only push must display a notification, even on a version mismatch.
+  }
+  const kind = kinds.indexOf(data?.kind);
+  const locale = typeof data?.locale === "string" ? data.locale : "en";
+  const language = locale.split("-")[0];
+  const messages = Object.hasOwn(labels, locale)
+    ? labels[locale]
+    : Object.hasOwn(labels, language)
+      ? labels[language]
+      : labels.en;
+  const segment = (value) =>
+    typeof value === "string" && value.length > 0 && ![".", ".."].includes(value);
+  const href =
+    kind > 0 && segment(data.environmentId) && segment(data.threadId)
+      ? "/" + encodeURIComponent(data.environmentId) + "/" + encodeURIComponent(data.threadId)
+      : kind === 0
+        ? "/settings/general"
+        : "/";
+  event.waitUntil(
+    self.registration.showNotification("T3 Code", {
+      body: messages[kind] ?? "T3 Code",
+      tag: typeof data?.tag === "string" ? data.tag : "t3-push",
+      silent: data?.silent !== false,
+      data: { id: typeof data?.id === "string" ? data.id : crypto.randomUUID(), href },
+    }),
+  );
+});
+
 async function windows() {
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   return clients.filter(

@@ -49,3 +49,41 @@ it("routes only same-origin notifications, reuses the editor and opens a deep li
   await click(guide);
   expect(openWindow).toHaveBeenCalledExactlyOnceWith(origin + guide);
 });
+
+it("shows a remote push without a live window, using generic localized labels and encoded paths", async () => {
+  const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => {});
+  const worker = Object.assign(new EventTarget(), { registration: { showNotification } });
+  NodeVM.runInNewContext(
+    NodeFS.readFileSync(new URL("../public/notification-sw.js", import.meta.url), "utf8"),
+    { self: worker, crypto },
+  );
+  const push = async (payload: object) => {
+    const waitUntil = vi.fn<(_: Promise<void>) => void>();
+    worker.dispatchEvent(
+      Object.assign(new Event("push"), { data: { json: () => payload }, waitUntil }),
+    );
+    await waitUntil.mock.calls[0]![0];
+  };
+  await push({
+    kind: "approval",
+    locale: "zh-CN",
+    silent: false,
+    id: "new",
+    tag: "same",
+    environmentId: "a/b",
+    threadId: "t:42",
+    href: "https://other.invalid",
+    title: "secret",
+  });
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith("T3 Code", {
+    body: "需要批准",
+    tag: "same",
+    silent: false,
+    data: { id: "new", href: "/a%2Fb/t%3A42" },
+  });
+  await push({});
+  expect(showNotification).toHaveBeenLastCalledWith(
+    "T3 Code",
+    expect.objectContaining({ silent: true, body: "T3 Code" }),
+  );
+});

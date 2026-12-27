@@ -9,6 +9,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 
 it("requests permission in the selection gesture and reports a failed test separately", async () => {
+  using _push = stubGlobal("PushManager", undefined);
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   using _ua = vi
     .spyOn(navigator, "userAgent", "get")

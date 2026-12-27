@@ -43,6 +43,7 @@ import {
   showSystemNotification,
   type SystemNotification,
 } from "../systemNotifications";
+import { routeWebPush, syncWebPush } from "../webPush";
 import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
@@ -485,7 +486,14 @@ export function startThreadNotifications(
           if (watched.get(environmentId) !== entry) return;
           const current = entry.previous.get(threadId);
           if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
-            present(environmentId, state, kind, m);
+            const focused = document.visibilityState === "visible" && document.hasFocus();
+            const delivery = routeWebPush(environmentId, state.raw, focused);
+            if (!delivery) present(environmentId, state, kind, m);
+            else
+              void delivery.then((local) => {
+                if (local && watched.get(environmentId) === entry)
+                  present(environmentId, state, kind, m);
+              });
           }
         });
       }),
@@ -606,6 +614,7 @@ export function startThreadNotifications(
       settings,
     });
     scopedProjectKeys = scope.scopedProjectKeys;
+    syncWebPush(scopedProjectKeys);
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
@@ -657,9 +666,14 @@ export function startThreadNotifications(
       closePanelThreadNotifications();
     }
   });
+  const refreshPush = () => syncWebPush(scopedProjectKeys, true);
+  window.addEventListener("online", refreshPush);
+  window.addEventListener("focus", refreshPush);
   onSettings();
 
   return () => {
+    window.removeEventListener("online", refreshPush);
+    window.removeEventListener("focus", refreshPush);
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
