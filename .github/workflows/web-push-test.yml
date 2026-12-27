@@ -1,0 +1,51 @@
+name: Web Push test package
+
+on:
+  push:
+    branches: [fix/ipad-session-notifications]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'luooofan/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --filter=@t3tools/web...
+      - name: Build the shared frontend from this commit
+        run: |
+          export APP_VERSION="$(cut -d' ' -f1 .github/custom-frontend-base | sed 's/^v//')"
+          vp run --filter @t3tools/web build
+          node apps/web/scripts/verify-eager-chunks.ts
+          cd apps/web/dist
+          test -s index.html
+          cmp notification-sw.js ../public/notification-sw.js
+          grep -Frq --include='*.js' 'data-project-action-bar' assets
+          grep -Frq --include='*.js' 'data-thread-details-action-list' assets
+          zip -qr "$RUNNER_TEMP/t3code-web.zip" . -x '*.DS_Store'
+          cd "$RUNNER_TEMP"
+          unzip -tq t3code-web.zip
+          sha256sum t3code-web.zip > SHA256SUMS
+          echo "$GITHUB_SHA" > COMMIT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-push-test
+          path: |
+            ${{ runner.temp }}/t3code-web.zip
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/COMMIT
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
