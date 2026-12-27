@@ -147,6 +147,24 @@ NodeTest.test(
     );
   },
 );
+NodeTest.test("delayed wakes recheck updated tags and respect settings patches", (t) => {
+  const { update, delivery, sent, tick } = harness(t);
+  const patch = (set, reset = []) =>
+    delivery.ingest("subscribeServerConfig", { type: "settingsPatched", payload: { set, reset } });
+  patch({ hideTaggedThreads: true, hiddenThreadTags: ["private"] });
+  const wake = { ...done, latestRunBackgroundWake: true };
+  update(wake);
+  tick();
+  NodeAssert.equal(sent.length, 0);
+  // The run key stays the same while its visibility changes during the grace period.
+  update({ ...wake, tags: ["private"] });
+  t.mock.timers.tick(5000);
+  NodeAssert.equal(sent.length, 0);
+  patch({}, ["hideTaggedThreads"]);
+  update({ ...done, latestRunId: "next", tags: ["private"] });
+  tick();
+  NodeAssert.equal(sent.length, 1);
+});
 NodeTest.test(
   "an answered request, revoked browser or lost connection cancels pending deliveries",
   (t) => {

@@ -22,11 +22,7 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
-import {
-  getClientSettings,
-  subscribeClientSettings,
-  subscribeClientSettingsHydration,
-} from "../hooks/useSettings";
+import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
@@ -36,19 +32,18 @@ import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
-  notificationDelivery,
   playNotificationSound,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
 import {
-  listenForSystemNotifications,
+  notificationDelivery,
   showSystemNotification,
   type SystemNotification,
 } from "../systemNotifications";
-import { routeWebPush, syncWebPush } from "../webPush";
-import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
+import { presentUnlessPushed, startWebNotificationBridge } from "../webNotificationBridge";
+import { syncWebPush } from "../webPush";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
   resolveThreadListStatus,
@@ -490,14 +485,9 @@ export function startThreadNotifications(
           if (watched.get(environmentId) !== entry) return;
           const current = entry.previous.get(threadId);
           if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
-            const focused = document.visibilityState === "visible" && document.hasFocus();
-            const delivery = routeWebPush(environmentId, state.raw, focused);
-            if (!delivery) present(environmentId, state, kind, m);
-            else
-              void delivery.then((local) => {
-                if (local && watched.get(environmentId) === entry)
-                  present(environmentId, state, kind, m);
-              });
+            void presentUnlessPushed(environmentId, state.raw, () => {
+              if (watched.get(environmentId) === entry) present(environmentId, state, kind, m);
+            });
           }
         });
       }),
@@ -646,23 +636,10 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
-  // Clicks can outlive the page that posted the notification, including its callbacks.
-  const selectGuide = (url: URL) => {
-    if (url.pathname !== "/pull-requests") return;
-    const key = new URLSearchParams(url.hash.slice(1)).get("t3-guide");
-    if (key) useGuideRunStore.getState().showPageDetailTab(key, "guide");
-  };
-  if (!window.desktopBridge) selectGuide(new URL(location.href));
-  const stopNotificationMessages = listenForSystemNotifications(
-    (url) => {
-      selectGuide(url);
-      void router.navigate({ href: url.pathname + url.search });
-    },
-    (tag, id) => {
-      const entry = pending.get(tag);
-      if (entry?.notification.id === id) forgetNotification(tag, entry.notification);
-    },
-  );
+  const stopWebNotifications = startWebNotificationBridge(router, (tag, id) => {
+    const entry = pending.get(tag);
+    if (entry?.notification.id === id) forgetNotification(tag, entry.notification);
+  });
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadNotifications);
   const unsubscribePanel = useRightPanelStore.subscribe((state, previous) => {
     if (state.byThreadKey === previous.byThreadKey) return;
@@ -670,29 +647,15 @@ export function startThreadNotifications(
       closePanelThreadNotifications();
     }
   });
-  const refreshPush = () => syncWebPush(scopedProjectKeys, true);
-  const visible = () => {
-    if (document.visibilityState === "visible") refreshPush();
-  };
-  const stopHydration = subscribeClientSettingsHydration(refreshPush);
-  document.addEventListener("visibilitychange", visible);
-  window.addEventListener("pageshow", refreshPush);
-  window.addEventListener("online", refreshPush);
-  window.addEventListener("focus", refreshPush);
   onSettings();
 
   return () => {
-    stopHydration();
-    document.removeEventListener("visibilitychange", visible);
-    window.removeEventListener("pageshow", refreshPush);
-    window.removeEventListener("online", refreshPush);
-    window.removeEventListener("focus", refreshPush);
+    stopWebNotifications();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
-    stopNotificationMessages();
     unsubscribeRoute();
     unsubscribePanel();
     for (const entry of watched.values()) entry.unsubscribe();

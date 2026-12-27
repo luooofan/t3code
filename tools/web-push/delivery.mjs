@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { sendNotification } from "web-push";
+import { createT3Events } from "./t3-events.mjs";
 
 // A provider response can contain endpoint details. Only admit known diagnostic codes.
 function failureReason(status, body) {
@@ -25,47 +26,11 @@ export function threadTag(environmentId, threadId) {
   return hash.toString(16).padStart(16, "0");
 }
 
-function observation(row) {
-  const pending = row.pendingRuntimeRequest;
-  const child = row.lineage?.relationshipToParent === "subagent" || row.lineage?.workflowStep;
-  let kind;
-  let id = row.latestRunId;
-  if (pending) {
-    kind = pending.kind === "user_input" ? "input" : "approval";
-    id = pending.id;
-  } else if (!child && !row.delegatedFrom && !row.latestRunStopRequested && !row.latestRunQuiet) {
-    if (row.status === "failed") kind = "failed";
-    if (
-      row.status === "completed" &&
-      !row.activeRunId &&
-      !row.activityRunStatus &&
-      !row.runningSubagentCount &&
-      !(row.pendingBackgroundTasks ?? []).some(
-        (t) => !t.taskId?.startsWith("pull-request-watch:"),
-      ) &&
-      !(Date.parse(row.snoozedUntil) > Date.now())
-    )
-      kind = "completed";
-  }
-  // Keep only delivery metadata. Never retain prompts, diffs, errors or thread titles.
-  return {
-    id: row.id,
-    projectId: row.projectId,
-    tags: row.tags ?? [],
-    kind,
-    parent:
-      row.delegatedFrom?.threadId ??
-      (child || row.lineage?.sideChat ? row.lineage.parentThreadId : null),
-    key: kind && id ? JSON.stringify([row.id, pending ? "request" : kind, id]) : null,
-  };
-}
-
 export function createDelivery(
   { config, subscriptions, save },
   send = sendNotification,
   grace = 2000,
 ) {
-  const sessions = new Map();
   // One redacted outcome per paired browser, in memory only. Never log device or session IDs.
   const outcomes = new Map();
   function report(sessionId, outcome) {
@@ -79,16 +44,16 @@ export function createDelivery(
       outcome.removed ?? outcome.reason ?? "-",
     );
   }
-  const rows = new Map();
   const recent = new Map();
   const timers = new Map();
-  let hideTags = false;
-  let hidden = [];
-  let access = false;
-  let settings = false;
-  let snapshot = false;
-  const ready = () => access && settings && snapshot;
-  const valid = (sessionId) => access && sessions.get(sessionId) > Date.now();
+  const events = createT3Events({
+    onTransition: schedule,
+    onAccessChange(valid) {
+      for (const id of subscriptions.keys()) if (!valid(id)) forget(id, "access-revoked");
+      for (const id of outcomes.keys()) if (!valid(id)) outcomes.delete(id);
+    },
+  });
+  const { ready, valid, ingest } = events;
 
   const forget = (sessionId, reason = "manual", outcome) => {
     if (subscriptions.delete(sessionId)) {
@@ -102,30 +67,15 @@ export function createDelivery(
     while (recent.size > 4096 || recent.values().next().value < Date.now())
       recent.delete(recent.keys().next().value);
   }
-  function permitted(row, device) {
-    if (device.onlyNeeded && row.kind === "completed") return false;
-    if (device.projects && !device.projects.includes(row.projectId)) return false;
-    if (!hideTags || !hidden.length) return true;
-    const seen = new Set();
-    let thread = row;
-    while (thread?.parent && !seen.has(thread.id)) {
-      seen.add(thread.id);
-      thread = rows.get(thread.parent);
-    }
-    return !!thread && !seen.has(thread.id) && !hidden.some((tag) => thread.tags.includes(tag));
-  }
   function disconnect() {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
-    sessions.clear();
-    rows.clear();
-    snapshot = settings = access = false;
+    events.reset();
   }
   async function dispatch(sessionId, device, row, attempt = 0) {
     if (!device || !ready() || !valid(sessionId) || subscriptions.get(sessionId) !== device)
       return null;
-    if (row && (rows.get(row.id)?.key !== row.key || !permitted(rows.get(row.id), device)))
-      return null;
+    if (row && !events.isCurrent(row, device)) return null;
     const id = NodeCrypto.randomUUID();
     // Tests must not silently replace a preceding test. Real threads keep their stable tag.
     const tag = row ? threadTag(config.environmentId, row.id) : "test-" + id.slice(0, 8);
@@ -181,18 +131,14 @@ export function createDelivery(
       return { accepted: false, outcome };
     }
   }
-  function update(thread, initial) {
-    const row = observation(thread);
-    const previous = rows.get(row.id);
-    rows.set(row.id, row);
-    if (initial || previous?.key === row.key) return;
+  function schedule(row, previous) {
     if (previous?.key) {
       clearTimeout(timers.get(previous.key));
       timers.delete(previous.key);
     }
     if (!row.key) return;
     // Let an active page acknowledge this exact transition before contacting Apple.
-    const delay = thread.latestRunBackgroundWake && row.kind === "completed" ? grace + 5000 : grace;
+    const delay = row.backgroundWake && row.kind === "completed" ? grace + 5000 : grace;
     const recipients = [...subscriptions.keys()];
     timers.set(
       row.key,
@@ -201,66 +147,13 @@ export function createDelivery(
         for (const id of recipients) {
           const device = subscriptions.get(id);
           const key = id + ":" + row.key;
-          if (!device || recent.get(key) > Date.now() || !ready() || !permitted(row, device))
+          if (!device || recent.get(key) > Date.now() || !ready() || !events.permitted(row, device))
             continue;
           remember(key);
           void dispatch(id, device, row);
         }
       }, delay),
     );
-  }
-  function ingest(stream, item) {
-    if (stream === "subscribeAuthAccess") {
-      const add = (session) => {
-        const scopes = session.permissions ?? session.scopes;
-        if (session.method === "browser-session-cookie" && scopes.includes("orchestration:read")) {
-          sessions.set(session.sessionId, Date.parse(session.expiresAt));
-        } else sessions.delete(session.sessionId);
-      };
-      if (item.type === "snapshot") {
-        sessions.clear();
-        for (const session of item.payload.clientSessions) add(session);
-        access = true;
-      }
-      if (item.type === "clientUpserted") add(item.payload);
-      if (item.type === "clientRemoved") sessions.delete(item.payload.sessionId);
-      if (access) {
-        for (const id of subscriptions.keys()) if (!valid(id)) forget(id, "access-revoked");
-        for (const id of outcomes.keys()) if (!valid(id)) outcomes.delete(id);
-      }
-    } else if (stream === "subscribeServerConfig") {
-      const patch = item.type === "settingsPatched";
-      const value =
-        item.type === "snapshot"
-          ? item.config.settings
-          : item.type === "settingsUpdated"
-            ? item.payload.settings
-            : patch
-              ? item.payload.set
-              : null;
-      if (!value) return;
-      const reset = item.payload?.reset ?? [];
-      if (!patch || reset.includes("hideTaggedThreads")) hideTags = false;
-      if (!patch || reset.includes("hiddenThreadTags")) hidden = [];
-      hideTags = value.hideTaggedThreads ?? hideTags;
-      if (value.hiddenThreadTags)
-        hidden = value.hiddenThreadTags.map((tag) => tag.trim()).filter(Boolean);
-      settings = true;
-    } else if (stream === "orchestration.subscribeShell") {
-      if (item.kind === "snapshot") {
-        // Project enrichment snapshots intentionally have no thread rows.
-        if (item.resolvedRepositoryIdentityRoots !== undefined) return;
-        rows.clear();
-        for (const thread of item.snapshot.threads) update(thread, true);
-        snapshot = true;
-      } else if (item.kind === "thread.updated") {
-        if (item.location === "active" && !item.thread.deletedAt && !item.thread.archivedAt)
-          update(item.thread, false);
-        else rows.delete(item.thread.id);
-      } else if (item.kind === "thread.removed") rows.delete(item.threadId);
-      else if (item.kind === "thread.patched" || item.kind === "snapshot-required")
-        throw new Error("Resync required");
-    }
   }
   const testResult = (id) => dispatch(id, subscriptions.get(id), null);
   return {

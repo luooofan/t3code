@@ -3,11 +3,14 @@ import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { stopWebPushForMode } from "../../webPush";
-import { enableSystemNotifications, showSystemNotification } from "../../systemNotifications";
+import {
+  enableSystemNotifications,
+  showSystemNotification,
+  usesNotificationWorker,
+} from "../../systemNotifications";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
-  usesNotificationWorker,
   playNotificationSound,
   unlockNotificationAudio,
 } from "../../threadNotifications";

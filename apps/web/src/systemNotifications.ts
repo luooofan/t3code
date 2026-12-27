@@ -1,7 +1,8 @@
 import { msg } from "gt-react";
 
 import { browserClientOs } from "./connection/clientMetadata";
-import { usesNotificationWorker } from "./threadNotifications";
+import type { ClientSettings } from "@t3tools/contracts/settings";
+import { hasDesktopNotifications, hasNotificationSound } from "./threadNotifications";
 import { randomUUID } from "./lib/utils";
 import type { MessageResolver } from "./i18n/messages";
 
@@ -20,6 +21,23 @@ const permissionError = msg(
 const unsupported = msg(
   "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
 );
+
+export function usesNotificationWorker() {
+  if (window.desktopBridge) return false;
+  const os = browserClientOs(navigator);
+  return os === "iOS" || os === "Android";
+}
+
+export function notificationDelivery(mode: ClientSettings["notificationMode"], looking: boolean) {
+  const system =
+    !looking &&
+    hasDesktopNotifications(mode) &&
+    typeof Notification !== "undefined" &&
+    Notification.permission === "granted";
+  const sound = hasNotificationSound(mode);
+  const systemSound = system && sound && usesNotificationWorker();
+  return { system, systemSound, pageSound: sound && !systemSound };
+}
 
 function serviceWorkers() {
   try {

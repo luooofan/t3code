@@ -1,3 +1,5 @@
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { presentUnlessPushed } from "../../webNotificationBridge";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
@@ -89,6 +91,10 @@ it("preserves subscriptions across uncertain checks and fences late reads across
       if (hold) await hold();
       return Response.json(status);
     }
+    if (action === "route") {
+      expect(body.key).toBe(JSON.stringify(["thread", "completed", "run"]));
+      return Response.json({ local: body.focused });
+    }
     expect(body.revision).toBe(String(revision));
     if (action === "subscribe") {
       if (rejectUpload) return new Response(null, { status: 503 });
@@ -133,6 +139,22 @@ it("preserves subscriptions across uncertain checks and fences late reads across
   const button = (name: string) => screen.getByRole("button", { name });
   await expect.element(button("Test Web Push")).toBeInTheDocument();
   expect(webPushSnapshot().state).toBe("enabled");
+  const present = vi.fn();
+  const thread = {
+    id: "thread",
+    latestRunId: "run",
+    status: "completed",
+  } as OrchestrationV2ThreadShell;
+  using focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  void presentUnlessPushed("other", thread, present);
+  expect(present).toHaveBeenCalledOnce();
+  await presentUnlessPushed("env", thread, present);
+  expect(present).toHaveBeenCalledOnce();
+  focus.mockReturnValue(true);
+  await presentUnlessPushed("env", thread, present);
+  expect(present).toHaveBeenCalledTimes(2);
+  expect(calls.filter((action) => action === "route")).toHaveLength(2);
   expect(update).toHaveBeenCalledOnce();
   expect(update.mock.invocationCallOrder[0]).toBeLessThan(
     getSubscription.mock.invocationCallOrder[0]!,

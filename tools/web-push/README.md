@@ -97,3 +97,9 @@ location ^~ /_t3-push/ {
 ## 云端维护
 
 在本目录运行 `npm ci --ignore-scripts` 和 `npm test`。单元测试使用本地模拟接收端，不向真实设备发送消息。服务使用开源 `web-push` 的 VAPID 和加密发送实现，协议按本仓库的 T3 orchestration v2 验证。升级 Server 后先在隔离环境校验协议和订阅事件。
+
+### 跟进上游版本
+
+每次迁移后，在装好仓库依赖的云端检出中进入 `tools/web-push`，依次运行 `npm ci --ignore-scripts`、`npm test` 和 `node --test tests/upgrade.mjs`。最后一条命令使用当前检出的 T3 源码核对协议、订阅字段、事件分类、“仅在需要时”和子会话隐藏规则。独立部署的 Mac 仍可单独运行 `npm test`，无需前端或仓库依赖。
+
+若检查报告新增的运行结果或请求类型，先对照 `ThreadNotificationCoordinator.tsx` 的提示类型和去重条件，检查 `t3-events.mjs` 是否要适配，再更新用例。例如新增的 `latestRunPermissionDenied` 可能把一次完成改为需要输入。检查只提示需要复核的差异，不改变投递策略。升级时还应对照网页和 Mac 的实际提醒，尤其是协议字段未变而上游逻辑调整的情况。

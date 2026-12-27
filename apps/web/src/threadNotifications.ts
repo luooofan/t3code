@@ -2,7 +2,6 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { msg, type Msg } from "gt-react";
 
-import { browserClientOs } from "./connection/clientMetadata";
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
 
@@ -20,23 +19,6 @@ export function hasNotificationSound(mode: NotificationMode) {
 
 export function hasDesktopNotifications(mode: NotificationMode) {
   return mode === "notifications" || mode === "notifications-and-sound";
-}
-
-export function usesNotificationWorker() {
-  if (window.desktopBridge) return false;
-  const os = browserClientOs(navigator);
-  return os === "iOS" || os === "Android";
-}
-
-export function notificationDelivery(mode: NotificationMode, looking: boolean) {
-  const system =
-    !looking &&
-    hasDesktopNotifications(mode) &&
-    typeof Notification !== "undefined" &&
-    Notification.permission === "granted";
-  const sound = hasNotificationSound(mode);
-  const systemSound = system && sound && usesNotificationWorker();
-  return { system, systemSound, pageSound: sound && !systemSound };
 }
 
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;

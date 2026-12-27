@@ -2,12 +2,12 @@ import { getLocale } from "gt-react";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 import { getClientSettings, isClientSettingsHydrated } from "./hooks/useSettings";
-import { pushRegistration, readPushSubscription } from "./systemNotifications";
 import {
-  hasDesktopNotifications,
-  hasNotificationSound,
+  pushRegistration,
+  readPushSubscription,
   usesNotificationWorker,
-} from "./threadNotifications";
+} from "./systemNotifications";
+import { hasDesktopNotifications, hasNotificationSound } from "./threadNotifications";
 
 const marker = "t3code:web-push:v1";
 let projectScope: ReadonlySet<string> | null = null;

@@ -1,4 +1,5 @@
 import { serverOrigin } from "./storage.mjs";
+import { protocolVersion, streams } from "./t3-events.mjs";
 
 export async function request(origin, path, headers = {}, method = "GET") {
   const response = await fetch(new URL(path, origin), {
@@ -13,7 +14,7 @@ export async function request(origin, path, headers = {}, method = "GET") {
 
 export async function identify(origin) {
   const data = await request(origin, "/.well-known/t3/environment");
-  if (!data.environmentId || data.orchestrationProtocolVersion !== 2)
+  if (!data.environmentId || data.orchestrationProtocolVersion !== protocolVersion)
     throw new Error("Unsupported T3 environment");
   return data.environmentId;
 }
@@ -32,8 +33,6 @@ export async function checkReader(origin, token) {
   }
   return headers;
 }
-
-const streams = ["subscribeAuthAccess", "subscribeServerConfig", "orchestration.subscribeShell"];
 
 // T3's Effect RPC JSON protocol. Deliberately request full v2 rows, no compact IDs or patches.
 export function connect(config, delivery) {
@@ -67,7 +66,7 @@ export function connect(config, delivery) {
       const headers = await checkReader(origin, config.token);
       const { ticket } = await request(origin, "/api/auth/websocket-ticket", headers, "POST");
       if (ended) return;
-      const url = new URL("/ws?orchestrationProtocol=2", origin);
+      const url = new URL("/ws?orchestrationProtocol=" + protocolVersion, origin);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("wsTicket", ticket);
       socket = new WebSocket(url);

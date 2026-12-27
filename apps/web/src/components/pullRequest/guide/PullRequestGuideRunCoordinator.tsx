@@ -5,14 +5,10 @@ import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { showSystemNotification } from "~/systemNotifications";
+import { notificationDelivery, showSystemNotification } from "~/systemNotifications";
 import { getClientSettings } from "~/hooks/useSettings";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
-import {
-  notificationDelivery,
-  hasNotificationSound,
-  playNotificationSound,
-} from "~/threadNotifications";
+import { hasNotificationSound, playNotificationSound } from "~/threadNotifications";
 
 import { toastManager } from "../../ui/toast";
 import { readPullRequestListPreferences } from "../pullRequestListPreferences";
