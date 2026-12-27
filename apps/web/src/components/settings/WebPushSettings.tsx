@@ -98,7 +98,11 @@ export function WebPushSettings() {
     state === "mismatch" ||
     (state === "expired" && !local);
   const canDisable = !!(remote?.active || local);
-  const outcome = remote?.outcome;
+  const pairingError = error === 401 || error === 403;
+  const outcome = error === undefined ? remote?.outcome : undefined;
+  const accepted = outcome?.status !== undefined && outcome.status >= 200 && outcome.status < 300;
+  // Keep the local record available offline. A rejected attempt cannot own an earlier receipt.
+  const showReceipt = !remote || (error === undefined && (!outcome || accepted));
   const unknown = gt`Worker receipt unknown`;
   const stages = {
     received: gt`Worker received the push. Display result unknown.`,
@@ -113,12 +117,18 @@ export function WebPushSettings() {
       description={gt`Lock screen alerts for this server require an online Mac. Thread titles stay private.`}
       status={
         <span aria-live="polite" className="flex flex-col gap-1 text-xs">
-          <span className="text-foreground">{labels[state]}</span>
+          {!pairingError && (error === undefined || state !== "unavailable") && (
+            <span className="text-foreground">{labels[state]}</span>
+          )}
           {error !== undefined && (
             <span>
               {error === 429
                 ? gt`Wait 10 seconds before testing again.`
-                : gt`Web Push failed. Check permissions and the Mac service, then retry.`}
+                : pairingError
+                  ? labels.pairing
+                  : error === 502 || error === 503 || error === 0
+                    ? labels.unavailable
+                    : gt`Web Push failed. Check permissions and the Mac service, then retry.`}
               {error > 0 && " (HTTP " + error + ")"}
             </span>
           )}
@@ -134,17 +144,23 @@ export function WebPushSettings() {
               {outcome.status === 0
                 ? " · " + gt`Send failed`
                 : outcome.status
-                  ? " · HTTP " + outcome.status
+                  ? " · HTTP\u00a0" + outcome.status
                   : ""}
               {outcome.removed ? " · " + outcome.removed : ""}
-              {outcome.status !== undefined && outcome.status >= 200 && outcome.status < 300
-                ? " · " + gt`Push service accepted the request.`
-                : null}
-              {outcome.status !== undefined && outcome.status >= 400 && " · " + gt`Send failed`}
-              {outcome.id && outcome.id !== receipt?.id && " · " + unknown}
+              {accepted && " · " + gt`Push service accepted the request.`}
+              {accepted && outcome.id && outcome.id !== receipt?.id && " · " + unknown}
+              {outcome.status !== undefined &&
+                outcome.status >= 400 &&
+                !outcome.removed &&
+                (outcome.reason === "BadWebPushTopic"
+                  ? " · " +
+                    outcome.reason +
+                    " · " +
+                    gt`The push service rejected the topic. Update the Mac sender. Your subscription is still active.`
+                  : " · " + gt`Send failed`)}
             </span>
           )}
-          {receipt && (
+          {receipt && showReceipt && (
             <span>
               {gt`Worker`}
               {" · "}

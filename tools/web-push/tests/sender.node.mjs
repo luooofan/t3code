@@ -5,9 +5,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeHttp from "node:http";
-import { generateRequestDetails } from "web-push";
+import { generateRequestDetails, generateVAPIDKeys } from "web-push";
 import { initialize, loadState } from "../storage.mjs";
-import { createDelivery } from "../delivery.mjs";
+import { createDelivery, threadTag } from "../delivery.mjs";
 import { createApi } from "../api.mjs";
 import { checkReader } from "../source.mjs";
 
@@ -16,6 +16,7 @@ const config = {
   origin: "https://app.example",
   port: 12345,
   contact: "mailto:dev@example.invalid",
+  vapid: { subject: "mailto:dev@example.invalid", ...generateVAPIDKeys() },
 };
 const login = {
   sessionId: "browser",
@@ -241,7 +242,15 @@ NodeTest.test(
       subscriptions: new Map(),
       save: () => {},
     };
-    const service = createDelivery(state, async () => ({ statusCode: 201 }));
+    let rejectTest = false;
+    const service = createDelivery(state, async () => {
+      if (rejectTest)
+        throw Object.assign(new Error("private"), {
+          statusCode: 400,
+          body: JSON.stringify({ reason: "BadWebPushTopic", detail: "private" }),
+        });
+      return { statusCode: 201 };
+    });
     service.ingest("subscribeAuthAccess", access);
     service.ingest("subscribeServerConfig", { type: "snapshot", config: { settings: {} } });
     service.ingest("orchestration.subscribeShell", { kind: "snapshot", snapshot: { threads: [] } });
@@ -310,6 +319,24 @@ NodeTest.test(
       200,
     );
     NodeAssert.equal((await status()).outcome.removed, "permission");
+    const latest = await status();
+    NodeAssert.equal(await post("subscribe", { ...data, revision: latest.revision }), 200);
+    const saved = await status(data);
+    rejectTest = true;
+    const now = Date.now();
+    const time = t.mock.method(Date, "now", () => now + 11_000);
+    const response = await request("test", { revision: saved.revision });
+    time.mock.restore();
+    NodeAssert.equal(response.status, 502);
+    const rejected = await response.json();
+    NodeAssert.equal(rejected.accepted, false);
+    NodeAssert.equal(rejected.outcome.status, 400);
+    NodeAssert.equal(rejected.outcome.reason, "BadWebPushTopic");
+    NodeAssert.doesNotMatch(JSON.stringify(rejected), /private|endpoint|apple\.com/);
+    const retained = await status(data);
+    NodeAssert.equal(retained.matches, true);
+    NodeAssert.equal(retained.revision, saved.revision);
+    NodeAssert.deepEqual(retained.outcome, rejected.outcome);
   },
 );
 
@@ -361,25 +388,86 @@ NodeTest.test(
   },
 );
 
+// web-push validates the alphabet and length, but accepts non-canonical Base64URL.
+function capturePacket(packets) {
+  return async (sub, payload, options) => {
+    const { headers } = generateRequestDetails(sub, payload, options);
+    const topic = headers.Topic;
+    packets.push({ data: JSON.parse(payload), topic, ttl: headers.TTL, urgency: headers.Urgency });
+    if (!topic || Buffer.from(topic, "base64url").toString("base64url") !== topic) {
+      throw Object.assign(new Error("gateway rejected topic"), {
+        statusCode: 400,
+        body: '{"reason":"BadWebPushTopic"}',
+      });
+    }
+    return { statusCode: 201 };
+  };
+}
+
 NodeTest.test(
-  "remote tests do not replace one another and expose only the matching provider result",
+  "consecutive tests use canonical independent HTTP topics and device tags",
   async (t) => {
     const packets = [];
-    const { delivery } = harness(t, async (_sub, payload, options) => {
-      const data = JSON.parse(payload);
-      NodeAssert.equal(data.kind, "test");
-      NodeAssert.equal(options.topic, data.tag);
-      NodeAssert.equal(options.TTL, 60);
-      packets.push(data);
-      return { statusCode: 201 };
-    });
+    const { delivery } = harness(t, capturePacket(packets));
     for (let i = 0; i < 2; i++) {
       NodeAssert.equal(await delivery.test("browser"), true);
+      const { data, topic, ttl, urgency } = packets[i];
+      NodeAssert.equal(data.kind, "test");
+      NodeAssert.equal(data.tag, "test-" + data.id.slice(0, 8));
+      NodeAssert.equal(topic, data.id.replaceAll("-", "").slice(0, 16));
+      NodeAssert.match(topic, /^[0-9a-f]{16}$/);
+      NodeAssert.equal(ttl, 60);
+      NodeAssert.equal(urgency, "high");
       const trace = delivery.outcome("browser");
-      NodeAssert.equal(trace.id, packets[i].id);
+      NodeAssert.equal(trace.id, data.id);
       NodeAssert.deepEqual(Object.keys(trace).sort(), ["at", "id", "kind", "status"]);
       NodeAssert.equal(trace.status, 201);
     }
-    NodeAssert.notEqual(packets[0].tag, packets[1].tag);
+    NodeAssert.notEqual(packets[0].topic, packets[1].topic);
+    NodeAssert.notEqual(packets[0].data.tag, packets[1].data.tag);
   },
 );
+
+NodeTest.test("real events replace only alerts for the same environment and thread", (t) => {
+  const packets = [];
+  const { update, tick } = harness(t, capturePacket(packets));
+  update(done);
+  tick();
+  update({ ...running, pendingRuntimeRequest: { kind: "command", id: "a" } });
+  tick();
+  update({ ...done, id: "other" });
+  tick();
+  NodeAssert.deepEqual(
+    packets.map((p) => p.data.kind),
+    ["completed", "approval", "completed"],
+  );
+  for (const { data, topic, ttl } of packets) {
+    NodeAssert.equal(topic, threadTag(config.environmentId, data.threadId));
+    NodeAssert.equal(topic, data.tag);
+    NodeAssert.match(topic, /^[0-9a-f]{16}$/);
+    NodeAssert.equal(Buffer.from(topic, "base64url").toString("base64url"), topic);
+    NodeAssert.equal(ttl, 300);
+  }
+  NodeAssert.equal(packets[0].topic, packets[1].topic);
+  NodeAssert.notEqual(packets[0].topic, packets[2].topic);
+  NodeAssert.notEqual(packets[0].topic, threadTag("another-env", done.id));
+});
+
+NodeTest.test("unknown provider errors never log or retain arbitrary response text", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const { delivery, subscriptions } = harness(t, async () => {
+    throw Object.assign(new Error("private"), {
+      statusCode: 400,
+      body: '{"reason":"private","endpoint":"private"}',
+      headers: { authorization: "private" },
+    });
+  });
+  NodeAssert.equal(await delivery.test("browser"), false);
+  NodeAssert.equal(subscriptions.size, 1);
+  const result = delivery.outcome("browser");
+  NodeAssert.equal(result.reason, "provider-rejected");
+  NodeAssert.doesNotMatch(
+    JSON.stringify([result, log.mock.calls.map((call) => call.arguments)]),
+    /private|browser|endpoint|authorization/,
+  );
+});

@@ -87,7 +87,7 @@ export function createApi({ config, subscriptions, save }, delivery) {
     versions.set(id, revision);
     return revision;
   }
-  const handle = async (req) => {
+  const handle = async (req, res) => {
     if (req.url === "/health" && req.method === "GET") return { ready: delivery.ready() };
     requireValid(
       req.method === "POST" &&
@@ -181,9 +181,13 @@ export function createApi({ config, subscriptions, save }, delivery) {
         const now = Date.now();
         requireValid(!(lastTest.get(id) > now), 429);
         lastTest.set(id, now + 10_000);
-        const accepted = await delivery.test(id);
-        requireValid(accepted, subscriptions.has(id) ? 502 : 410);
-        return { accepted: true, outcome: delivery.outcome(id) };
+        // Return this attempt's redacted result, even if a thread push finished meanwhile.
+        const result = await delivery.testResult(id);
+        requireValid(subscriptions.has(id), 410);
+        requireValid(subscriptions.get(id) === current, 409);
+        requireValid(result, 503);
+        if (!result.accepted) res.statusCode = 502;
+        return result;
       }
       default:
         requireValid(false, 404);
@@ -193,7 +197,7 @@ export function createApi({ config, subscriptions, save }, delivery) {
     res.setHeader("cache-control", "no-store");
     res.setHeader("content-type", "application/json");
     try {
-      res.end(JSON.stringify(await handle(req)));
+      res.end(JSON.stringify(await handle(req, res)));
     } catch (error) {
       res.statusCode = Number.isInteger(error.code)
         ? error.code

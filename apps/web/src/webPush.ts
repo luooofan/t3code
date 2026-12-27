@@ -33,6 +33,18 @@ async function post(action: string, body: object, timeout = 8000) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeout),
   });
+  // A gateway rejection is a completed test with a diagnostic, unlike a proxy's bare 502.
+  if (action === "test" && response.status === 502) {
+    const result = await response.json().catch(() => null);
+    const outcome = result?.outcome;
+    if (
+      result?.accepted === false &&
+      outcome?.kind === "test" &&
+      (outcome.status === 0 || outcome.status >= 400) &&
+      outcome.reason
+    )
+      return result;
+  }
   if (!response.ok) throw pushError(response.status);
   return response.json();
 }
@@ -65,6 +77,7 @@ interface Outcome {
   at: number;
   status?: number;
   kind: "test" | "event" | "remove";
+  reason?: "BadWebPushTopic" | "provider-rejected" | "send-failed";
   removed?: "endpoint-expired" | "manual" | "mode" | "permission";
 }
 
@@ -370,7 +383,7 @@ async function perform(
       publish({ state: reason === "permission" ? "denied" : "off", busy: true });
     } else {
       const result = await post("test", targetOf(remote), 12000);
-      if (!result.accepted) throw pushError(502);
+      if (!result.accepted && !result.outcome?.reason) throw pushError(502);
       publish({ ...value, busy: true, remote: { ...remote, outcome: result.outcome } });
     }
   } catch (error) {

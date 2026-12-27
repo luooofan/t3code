@@ -11247,6 +11247,7 @@
   "4342b23812a84b8a": "Testa Web Push",
   "b9947e139b9eb51c": "Det gick inte att skicka",
   "9c5cba69dac05e23": "Push-tjänsten tog emot begäran.",
+  "9fe183cbd84efa62": "Push-tjänsten avvisade ämnet. Uppdatera sändningstjänsten på din Mac. Prenumerationen är fortfarande aktiv.",
   "b725d5af5e6ac805": "Worker",
   "cddc988a3dec56bf": "Använder den senaste commiten i basgrenens spårade fjärrgren, även om namnet skiljer sig. Annars används grenen med samma namn på origin. Använder din lokala gren om fjärrgrenen saknas.",
   "16c4d5f3c37666d0": "Återställ nya worktrees startar från fjärr till standard",

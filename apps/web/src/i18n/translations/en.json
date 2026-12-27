@@ -10973,6 +10973,7 @@
   "4342b23812a84b8a": "Test Web Push",
   "b9947e139b9eb51c": "Send failed",
   "9c5cba69dac05e23": "Push service accepted the request.",
+  "9fe183cbd84efa62": "The push service rejected the topic. Update the Mac sender. Your subscription is still active.",
   "b725d5af5e6ac805": "Worker",
   "cddc988a3dec56bf": "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
   "16c4d5f3c37666d0": "Reset new worktrees start from remote to default",

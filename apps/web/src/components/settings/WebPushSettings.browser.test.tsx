@@ -101,6 +101,20 @@ it("preserves subscriptions across uncertain checks and fences late reads across
       active = false;
       return Response.json({ active, revision: String(++revision) });
     }
+    if (action === "test" && testStatus === 400)
+      return Response.json(
+        {
+          accepted: false,
+          outcome: {
+            id: "ced63943-5277-4675-8c77-54ac61d21da3",
+            kind: "test",
+            at: Date.now(),
+            status: 400,
+            reason: "BadWebPushTopic",
+          },
+        },
+        { status: 502 },
+      );
     if (action === "test")
       return testStatus === 201
         ? Response.json({
@@ -136,6 +150,7 @@ it("preserves subscriptions across uncertain checks and fences late reads across
   await check("unreadable");
   permission.permission = "default";
   await check("permission");
+  await expect.element(screen.getByText(/Permission is uncertain/)).toBeInTheDocument();
   permission.permission = "granted";
   __resetClientSettingsPersistenceForTests();
   const count = calls.length;
@@ -160,9 +175,32 @@ it("preserves subscriptions across uncertain checks and fences late reads across
   await userEvent.click(button("Test Web Push"));
   await expect.element(screen.getByText(/Worker receipt unknown/)).toBeInTheDocument();
   expect(registration.showNotification).not.toHaveBeenCalled();
+  testStatus = 400;
+  await userEvent.click(button("Test Web Push"));
+  await expect
+    .element(screen.getByText(/#ced63943 .*HTTP\s400 .*BadWebPushTopic/))
+    .toBeInTheDocument();
+  await expect.element(screen.getByText(/Your subscription is still active/)).toBeInTheDocument();
+  await expect
+    .element(
+      screen.getByText(
+        /Worker receipt unknown|accepted the request|Check permissions|Check your pairing/,
+      ),
+    )
+    .not.toBeInTheDocument();
+  await expect.element(button("Test Web Push")).toBeEnabled();
+  expect(webPushSnapshot().remote).toMatchObject({ active: true, matches: true, revision: "1" });
+  expect(unsubscribe).not.toHaveBeenCalled();
+  expect(calls).not.toContain("unsubscribe");
+  testStatus = 401;
+  await userEvent.click(button("Test Web Push"));
+  await expect.element(screen.getByText(/Check your pairing.*HTTP 401/)).toBeInTheDocument();
+  await expect.element(screen.getByText(/Enabled on this device and Mac/)).not.toBeInTheDocument();
   testStatus = 502;
   await userEvent.click(button("Test Web Push"));
-  await expect.element(screen.getByText(/HTTP 502/)).toBeInTheDocument();
+  await expect
+    .element(screen.getByText(/Check the Web Push service.*HTTP 502/))
+    .toBeInTheDocument();
 
   const started = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
@@ -188,6 +226,7 @@ it("preserves subscriptions across uncertain checks and fences late reads across
   await refreshWebPush();
   expect(active).toBe(false);
   expect(webPushSnapshot().state).toBe("denied");
+  await expect.element(screen.getByText(/Notifications blocked/)).toBeInTheDocument();
   permission.permission = "granted";
   await refreshWebPush();
   expect(webPushSnapshot().state).toBe("unlinked");

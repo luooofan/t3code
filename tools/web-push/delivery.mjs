@@ -1,6 +1,20 @@
 import * as NodeCrypto from "node:crypto";
 import { sendNotification } from "web-push";
 
+// A provider response can contain endpoint details. Only admit known diagnostic codes.
+function failureReason(status, body) {
+  if (!status) return "send-failed";
+  if (status === 400 && typeof body === "string") {
+    if (body.trim() === "BadWebPushTopic") return "BadWebPushTopic";
+    try {
+      if (JSON.parse(body)?.reason === "BadWebPushTopic") return "BadWebPushTopic";
+    } catch {
+      // Non-JSON rejection. Do not forward the body or parser error.
+    }
+  }
+  return "provider-rejected";
+}
+
 // Same native replacement tag as apps/web/src/threadNotifications.ts.
 export function threadTag(environmentId, threadId) {
   const key = environmentId + ":" + threadId;
@@ -62,7 +76,7 @@ export function createDelivery(
       outcome.id?.slice(0, 8) ?? "-",
       outcome.kind,
       outcome.status ?? "-",
-      outcome.removed ?? "-",
+      outcome.removed ?? outcome.reason ?? "-",
     );
   }
   const rows = new Map();
@@ -109,12 +123,14 @@ export function createDelivery(
   }
   async function dispatch(sessionId, device, row, attempt = 0) {
     if (!device || !ready() || !valid(sessionId) || subscriptions.get(sessionId) !== device)
-      return false;
+      return null;
     if (row && (rows.get(row.id)?.key !== row.key || !permitted(rows.get(row.id), device)))
-      return false;
+      return null;
     const id = NodeCrypto.randomUUID();
     // Tests must not silently replace a preceding test. Real threads keep their stable tag.
     const tag = row ? threadTag(config.environmentId, row.id) : "test-" + id.slice(0, 8);
+    // Apple rejects the 13-character test tag as a non-canonical Base64URL HTTP Topic.
+    const topic = row ? tag : id.replaceAll("-", "").slice(0, 16);
     const data = {
       id,
       tag,
@@ -131,21 +147,24 @@ export function createDelivery(
       const result = await send(device.subscription, JSON.stringify(data), {
         TTL: row ? 300 : 60,
         urgency: "high",
-        topic: tag,
+        topic,
         timeout: 8000,
         vapidDetails: config.vapid,
       });
-      if (current()) report(sessionId, { ...trace, status: result?.statusCode });
-      return true;
+      const outcome = { ...trace, status: result?.statusCode };
+      if (current()) report(sessionId, outcome);
+      return { accepted: true, outcome };
     } catch (error) {
-      if (!current()) return false;
+      if (subscriptions.get(sessionId) !== device) return null;
       const status = Number.isInteger(error.statusCode) ? error.statusCode : 0;
       if (status === 404 || status === 410) {
-        forget(sessionId, "endpoint-expired", { ...trace, status });
-        return false;
+        if (current()) forget(sessionId, "endpoint-expired", { ...trace, status });
+        return null;
       }
-      report(sessionId, { ...trace, status });
-      if (row && attempt < 2 && (!status || status === 429 || status >= 500)) {
+      const outcome = { ...trace, status, reason: failureReason(status, error.body) };
+      const latest = current();
+      if (latest) report(sessionId, outcome);
+      if (latest && row && attempt < 2 && (!status || status === 429 || status >= 500)) {
         const retryAfter = Number(error.headers?.["retry-after"]) || 0;
         const delay = Math.max(5 * (attempt + 1), retryAfter);
         if (delay <= 90) {
@@ -159,7 +178,7 @@ export function createDelivery(
           );
         }
       }
-      return false;
+      return { accepted: false, outcome };
     }
   }
   function update(thread, initial) {
@@ -243,6 +262,7 @@ export function createDelivery(
         throw new Error("Resync required");
     }
   }
+  const testResult = (id) => dispatch(id, subscriptions.get(id), null);
   return {
     disconnect,
     ingest,
@@ -250,7 +270,8 @@ export function createDelivery(
     valid,
     forget,
     outcome: (id) => outcomes.get(id),
-    test: (id) => dispatch(id, subscriptions.get(id), null),
+    testResult,
+    test: async (id) => (await testResult(id))?.accepted === true,
     // A focused page owns its in-app alert. Background and suspended pages use push.
     route(id, key, focused) {
       if (!ready() || !valid(id) || !subscriptions.has(id)) return true;
