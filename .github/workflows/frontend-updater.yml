@@ -17,7 +17,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          sparse-checkout: frontend-updater
+          sparse-checkout: |
+            frontend-updater
+            scripts
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: "1.26.x"
@@ -26,7 +28,12 @@ jobs:
         working-directory: frontend-updater
         shell: bash
         run: |
-          go test ./...
+          # Include the real HTTPS policy test without changing system services.
+          if ! command -v nginx >/dev/null; then
+            (cd "$RUNNER_TEMP" && apt-get download nginx && dpkg-deb -x nginx_*.deb nginx)
+            export PATH="$RUNNER_TEMP/nginx/usr/sbin:$PATH"
+          fi
+          go test -race ./...
           go vet ./...
           mkdir bin
           export CGO_ENABLED=0

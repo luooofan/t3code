@@ -1,0 +1,98 @@
+# T3 user site v1. Rendered into a private prefix, never into system nginx.
+daemon off;
+worker_processes 1;
+pid nginx.pid;
+error_log error.log crit;
+events { worker_connections 512; }
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path client;
+  proxy_temp_path proxy;
+  fastcgi_temp_path fastcgi;
+  uwsgi_temp_path uwsgi;
+  scgi_temp_path scgi;
+  types {
+    text/html html; text/javascript js mjs; text/css css;
+    application/json json; application/manifest+json webmanifest;
+    application/wasm wasm; image/svg+xml svg; image/png png; image/x-icon ico;
+    image/jpeg jpg jpeg; image/webp webp; image/avif avif;
+    font/woff2 woff2; font/woff woff; audio/mpeg mp3; audio/ogg ogg;
+  }
+  default_type application/octet-stream;
+  map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+  geo $direct {
+    default 0;
+    127.0.0.1 1;
+    {{if ne .Listen "127.0.0.1"}}{{.Listen}} 1;{{end}}
+    {{range .Allow}}{{.}} 1;
+    {{end}}
+  }
+  geo $candidate {
+    default 0;
+    {{range .Paired}}{{.}} 1;
+    {{end}}
+  }
+  server {
+    listen {{.Listen}}:{{.Port}} ssl;
+    server_name {{.Host}};
+    ssl_certificate "{{.Cert}}";
+    ssl_certificate_key "{{.Key}}";
+    ssl_protocols TLSv1.2 TLSv1.3;
+    root "{{.Root}}";
+    if ($http_host != "{{.Authority}}") { return 403; }
+    if ($host != "{{.Host}}") { return 403; }
+    set $bad_origin $http_origin;
+    if ($http_origin = "{{.Origin}}") { set $bad_origin ""; }
+    if ($bad_origin != "") { return 403; }
+    auth_request /_paired_browser_check;
+    client_max_body_size 32m;
+    proxy_http_version 1.1;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+
+    location = /_paired_browser_check {
+      internal;
+      auth_request off;
+      if ($direct) { return 204; }
+      {{if .PushPort}}if ($candidate = 0) { return 403; }
+      proxy_method POST;
+      proxy_pass_request_body off;
+      proxy_set_body "{}";
+      proxy_set_header Content-Type application/json;
+      proxy_set_header Content-Length 2;
+      proxy_set_header Authorization "";
+      proxy_set_header Cookie $http_cookie;
+      proxy_set_header Origin "{{.Origin}}";
+      proxy_pass http://127.0.0.1:{{.PushPort}}/_t3-push/status;
+      {{else}}return 403;{{end}}
+    }
+    location ^~ /_t3-push/ {
+      {{if .PushPort}}client_max_body_size 64k;
+      proxy_pass http://127.0.0.1:{{.PushPort}};
+      {{else}}return 404;{{end}}
+    }
+    location = /health { return 404; }
+    location ^~ /.well-known/ { proxy_pass http://127.0.0.1:{{.ServerPort}}; }
+    location ^~ /api/ { proxy_pass http://127.0.0.1:{{.ServerPort}}; }
+    location = /ws { proxy_pass http://127.0.0.1:{{.ServerPort}}; }
+    location ~ (^|/)\. { return 404; }
+    location ~* \.map$ { return 404; }
+    location = /notification-sw.js { add_header Cache-Control "no-store"; try_files $uri =404; }
+    location = /index.html { add_header Cache-Control "no-store"; }
+    location ~ ^/assets/.*-[a-zA-Z0-9_-]+\.[^/]+$ {
+      add_header Cache-Control "public,max-age=31536000,immutable";
+      try_files $uri =404;
+    }
+    location / { add_header Cache-Control "no-cache"; try_files $uri /index.html; }
+  }
+}

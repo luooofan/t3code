@@ -70,6 +70,24 @@ jobs:
               - --frozen-lockfile
               - --filter=@t3tools/web...
 
+      - name: Test and package the standalone sender from the prepared tree
+        run: |
+          npm ci --prefix tools/web-push --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund --workspaces=false
+          npm test --prefix tools/web-push
+          node --test tools/web-push/tests/upgrade.mjs .github/scripts/custom-bundle.test.cjs
+          python3 .github/scripts/pack-web-push.py "$RUNNER_TEMP/t3code-web-push.zip"
+          unzip -q "$RUNNER_TEMP/t3code-web-push.zip" -d "$RUNNER_TEMP/probe"
+          (cd "$RUNNER_TEMP/probe/tools/web-push" && node --test tests/*.node.mjs)
+          cp scripts/update-frontend.sh "$RUNNER_TEMP/"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: frontend-updater/go.sum
+      - name: Check staged sender dependencies and private state with the updater
+        working-directory: frontend-updater
+        run: T3_TEST_PUSH_DIR="$RUNNER_TEMP/probe/tools/web-push" go test -count=1 -run '^TestPackagedNodeModules$' ./...
+
       - name: Build web
         env:
           APP_VERSION: ${{ needs.plan.outputs.version }}
@@ -111,16 +129,23 @@ jobs:
           set -euo pipefail
           cd apps/web/dist
           test -s index.html
+          cmp notification-sw.js ../public/notification-sw.js
           grep -Frq --include='*.js' 'data-project-action-bar' assets
           grep -Frq --include='*.js' 'data-thread-details-action-list' assets
-          zip -qr "$RUNNER_TEMP/t3code-web.zip" . -x '*.DS_Store'
+          # Do not reload the desktop for a sender-only rebuild with identical web files.
+          export TZ=UTC LC_ALL=C
+          find . -type f -exec touch -t 200001010000 {} +
+          find . -type f ! -name .DS_Store | sort | zip -Xq "$RUNNER_TEMP/t3code-web.zip" -@
           unzip -t "$RUNNER_TEMP/t3code-web.zip" >/dev/null
           unzip -p "$RUNNER_TEMP/t3code-web.zip" index.html | cmp - index.html
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend
-          path: ${{ runner.temp }}/t3code-web.zip
+          path: |
+            ${{ runner.temp }}/t3code-web.zip
+            ${{ runner.temp }}/t3code-web-push.zip
+            ${{ runner.temp }}/update-frontend.sh
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -168,19 +193,20 @@ jobs:
           notes="Custom web frontend for ${UPSTREAM_TAG}."
           notes+=$'\n\n'"Built from \`$(git rev-parse HEAD)\` on \`custom/actions\`."
           notes+=$'\n\n'"Unzip \`t3code-web.zip\` and choose **View → Use Custom Frontend…**, or run \`update-frontend.sh\`. It reads the installed desktop version and downloads the matching zip."
+          # A migration creates the commit only after the tested tree is reproduced.
+          head=$(git rev-parse HEAD)
+          script="$PWD/.github/scripts/custom-bundle.cjs"
+          version="${UPSTREAM_TAG#v}"
+          cd "$RUNNER_TEMP"
+          digest=$(node "$script" create "$version" "$head" .)
+          notes+=$'\n\n'"Deployment $digest"
+          files=(t3code-web.zip t3code-web-push.zip update-frontend.sh)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" \
-              "$RUNNER_TEMP/t3code-web.zip" \
-              scripts/update-frontend.sh \
-              --clobber \
-              --repo "$GITHUB_REPOSITORY"
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$RELEASE_TAG" t3code-deployment.json --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --notes "$notes" --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" \
-              "$RUNNER_TEMP/t3code-web.zip#t3code-web.zip" \
-              "scripts/update-frontend.sh#update-frontend.sh" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$(git rev-parse HEAD)" \
-              --title "$RELEASE_TAG" \
-              --notes "$notes"
+            gh release create "$RELEASE_TAG" "${files[@]}" t3code-deployment.json \
+              --repo "$GITHUB_REPOSITORY" --target "$head" --title "$RELEASE_TAG" --notes "$notes"
           fi
+          node "$script" verify "$version" "$head"

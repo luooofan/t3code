@@ -4,18 +4,13 @@ const { readFileSync } = require("node:fs");
 
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const sha = /^[0-9a-f]{40}$/;
+const { complete } = require("./custom-bundle.cjs");
 const query = `
-  query($custom: String!, $cursor: String) {
+  query($cursor: String) {
     upstream: repository(owner: "pingdotgg", name: "t3code") {
       releases(first: 100, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
         nodes { tagName tagCommit { oid } isPrerelease isDraft publishedAt }
         pageInfo { hasNextPage endCursor }
-      }
-    }
-    fork: repository(owner: "luooofan", name: "t3code") {
-      release(tagName: $custom) {
-        isDraft isPrerelease description
-        releaseAssets(first: 10) { nodes { name size } }
       }
     }
   }`;
@@ -24,25 +19,13 @@ function compare(a, b) {
   return a.tagName.localeCompare(b.tagName, "en", { numeric: true });
 }
 
-function published(release, head) {
-  return (
-    release &&
-    !release.isDraft &&
-    !release.isPrerelease &&
-    release.description?.includes(`Built from \`${head}\``) &&
-    ["t3code-web.zip", "update-frontend.sh"].every((name) =>
-      release.releaseAssets.nodes.some((asset) => asset.name === name && asset.size > 0),
-    )
-  );
-}
-
 function plan(base, commit, head, sync) {
   let cursor;
   const releases = [];
   do {
-    const args = ["api", "graphql", "-f", `query=${query}`, "-f", `custom=${base}-custom`];
+    const args = ["api", "graphql", "-f", `query=${query}`];
     if (cursor) args.push("-f", `cursor=${cursor}`);
-    const { upstream, fork } = JSON.parse(execFileSync("gh", args, { encoding: "utf8" })).data;
+    const { upstream } = JSON.parse(execFileSync("gh", args, { encoding: "utf8" })).data;
     const { nodes, pageInfo } = upstream.releases;
     releases.push(
       ...nodes.filter(
@@ -53,7 +36,7 @@ function plan(base, commit, head, sync) {
     if (current) {
       if (current.tagCommit?.oid !== commit) throw new Error(`Upstream tag ${base} moved`);
       // Repair an interrupted publication before advancing to the next desktop version.
-      if (!sync || !published(fork.release, head)) return current;
+      if (!sync || !complete(base.slice(1), head)) return current;
       return releases.sort(compare).find((r) => compare(r, current) > 0);
     }
     cursor = pageInfo.hasNextPage && pageInfo.endCursor;

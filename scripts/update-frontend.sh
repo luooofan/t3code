@@ -201,6 +201,30 @@ main() {
     esac
   done
 
+  # A managed site must never fall through to rsync, even if the
+  # updater is absent, busy, or recovering from an interrupted change.
+  local manager="$HOME/.t3/frontend-updater"
+  if [[ -e "$manager/deployment.json" || -e "$manager/deployment.pending" || -e "$manager/site.pending" || -e "$manager/install.pending" ]]; then
+    if [[ "$REPO" != luooofan/t3code || "$DEST" != "$HOME/.t3/custom-frontend" ]]; then
+      echo "Managed Mac: use the configured repository and shared frontend directory." >&2
+      exit 1
+    fi
+    if [[ -n "$APP" && -z "$VERSION" ]]; then resolve_version; fi
+    local args=(update)
+    if [[ -n "$VERSION" ]]; then args+=(--version "$VERSION"); fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf 'Managed update (dry run): %q ' "$manager/t3-frontend"
+      printf '%q ' "${args[@]}"
+      printf '\n'
+      return 0
+    fi
+    [[ "$("$manager/t3-frontend" deployment-protocol)" == 1 ]] || {
+      echo "Install the managed updater before retrying." >&2
+      exit 1
+    }
+    exec "$manager/t3-frontend" "${args[@]}"
+  fi
+
   resolve_version
   local tag url zip
   tag="$(release_tag_for "$VERSION")"
