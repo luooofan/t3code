@@ -70,6 +70,10 @@ func TestNginxPolicy(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("uses Linux loopback aliases")
 	}
+	t.Run("separate", func(t *testing.T) { testNginxPolicy(t, false) })
+	t.Run("merged", func(t *testing.T) { testNginxPolicy(t, true) })
+}
+func testNginxPolicy(t *testing.T, merged bool) {
 	u := newUpdater(filepath.Join(t.TempDir(), "Local User"))
 	s := singleSite(t, u)
 	if s.Nginx == "" {
@@ -101,7 +105,11 @@ func TestNginxPolicy(t *testing.T) {
 	s.PushPort = auth.Listener.Addr().(*net.TCPAddr).Port
 	raw, e := s.render()
 	must(t, e)
+	if merged {
+		raw = []byte(mergeRoutes(string(raw), s.ServerPort))
+	}
 	must(t, writeAtomic(s.Conf, raw))
+	must(t, s.scan())
 	for path, data := range map[string]string{"index.html": "home", "notification-sw.js": "worker", "manifest.webmanifest": "manifest", "assets/app-abc12345.js": "code", "assets/app-abc12345.js.map": "map", ".env": "private"} {
 		must(t, writeConfig(filepath.Join(u.live, path), data))
 	}
@@ -167,6 +175,14 @@ func TestNginxPolicy(t *testing.T) {
 	paired = true
 	for path, body := range map[string]string{"/": "home", "/project/42": "home", "/api/session": "api", "/ws": "api", "/.well-known/t3/environment": "api", "/notification-sw.js": "worker", "/manifest.webmanifest": "manifest", "/assets/app-abc12345.js": "code", "/_t3-push/status": "verified"} {
 		request(other, path, s.Origin, 200, body)
+	}
+	if merged {
+		for _, path := range []string{"/api", "/oauth/authorize", "/mcp", "/vendor/serve-sim/helper/ws", "/vendor/serve-emu/ws"} {
+			request(other, path, s.Origin, 200, "api")
+		}
+		for _, path := range []string{"/apis", "/ws-other", "/vendor/serve-simulator", "/vendor/serve-emuX", "/xwell-known/api"} {
+			request(other, path, s.Origin, 200, "home")
+		}
 	}
 	request(other, "/assets/app-abc12345.js.map", "", 404, "")
 	request(other, "/.env", "", 404, "")

@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -123,7 +124,10 @@ func (f *macFixture) commands(bin string, args ...string) ([]byte, error) {
 	case "/bin/ps":
 		return ok(s.Nginx + " " + s.Node + " " + f.main + " serve " + s.State)
 	case "/usr/sbin/lsof":
-		return ok("n127.0.0.1:" + strings.TrimPrefix(args[4], "-iTCP:"))
+		if args[3] == "42" {
+			return ok("n" + portAddr(s.PushPort))
+		}
+		return ok("n" + portAddr(s.Port))
 	case "/bin/df":
 		return ok("disk 123 10 3456789 1% /")
 	case s.Node:
@@ -161,9 +165,12 @@ func setupMac(t *testing.T) (*macFixture, *testRelease) {
 	s.ServerPort = local.Listener.Addr().(*net.TCPAddr).Port
 	must(t, s.parseOrigin())
 	must(t, writeAtomic(s.Cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: web.Certificate().Raw})))
-	s.State = filepath.Join(u.home, "legacy-test-id-in-use")
+	key, err := x509.MarshalPKCS8PrivateKey(web.TLS.Certificates[0].PrivateKey)
+	must(t, err)
+	must(t, writeAtomic(s.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})))
+	s.State = filepath.Join(u.home, "legacy test-id-in-use")
 	must(t, os.MkdirAll(s.State, 0700))
-	must(t, saveJSON(filepath.Join(s.State, "config.json"), map[string]any{"origin": s.Origin, "port": s.PushPort, "token": "do-not-copy-this"}))
+	must(t, saveJSON(filepath.Join(s.State, "config.json"), map[string]any{"origin": s.Origin, "server": local.URL, "port": s.PushPort, "token": "do-not-copy-this"}))
 	must(t, writeConfig(filepath.Join(s.State, "subscriptions.bin"), "original"))
 	f.oldMain = filepath.Join(u.home, ".t3", "web-push", "releases", strings.Repeat("b", 40), "tools", "web-push", "main.mjs")
 	f.main = f.oldMain

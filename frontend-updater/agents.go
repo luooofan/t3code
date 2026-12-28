@@ -73,15 +73,22 @@ func (u updater) agentArgs(name string) ([]string, error) {
 	var p struct {
 		Label, Program       string
 		ProgramArguments     []string
-		RunAtLoad            bool
+		RunAtLoad            json.RawMessage
 		StartInterval        int
-		KeepAlive            any
+		KeepAlive            json.RawMessage
 		EnvironmentVariables map[string]string
 		Disabled             bool
 	}
-	if e != nil || json.Unmarshal(data, &p) != nil || p.Label != name || len(p.ProgramArguments) == 0 ||
-		!filepath.IsAbs(p.ProgramArguments[0]) || p.Disabled || !p.RunAtLoad || p.Program != "" && p.Program != p.ProgramArguments[0] ||
-		name == label && p.StartInterval != 3600 || name != label && p.KeepAlive == nil || name == pushLabel && len(p.EnvironmentVariables) > 0 {
+	if e != nil || json.Unmarshal(data, &p) != nil {
+		return nil, errors.New("cannot read " + name + " LaunchAgent")
+	}
+	// KeepAlive=true implies launch on load, but only the dedicated HTTPS
+	// job may omit the key. Never reinterpret an explicit false or null.
+	onLoad := string(p.RunAtLoad) == "true" || (name == httpsLabel && p.RunAtLoad == nil && string(p.KeepAlive) == "true")
+	keptAlive := string(p.KeepAlive) == "true" || bytes.HasPrefix(p.KeepAlive, []byte("{"))
+	if p.Label != name || len(p.ProgramArguments) == 0 ||
+		!filepath.IsAbs(p.ProgramArguments[0]) || p.Disabled || !onLoad || p.Program != "" && p.Program != p.ProgramArguments[0] ||
+		name == label && p.StartInterval != 3600 || name != label && !keptAlive || name == pushLabel && len(p.EnvironmentVariables) > 0 {
 		return nil, errors.New("unrecognized " + name + " LaunchAgent, compare local arguments, schedule and permissions")
 	}
 	return p.ProgramArguments, nil
@@ -123,7 +130,7 @@ func until(limit time.Duration, ok func() bool) error {
 	}
 	return nil
 }
-func listener(name string, port int, expect string, loopback bool) bool {
+func listener(name, expect string, addresses ...string) bool {
 	pid, ok := job(name)
 	if !ok || pid == "" {
 		return false
@@ -132,24 +139,30 @@ func listener(name string, port int, expect string, loopback bool) bool {
 	if e != nil || !strings.Contains(string(p), expect) {
 		return false
 	}
-	out, e := command("/usr/sbin/lsof", "-nP", "-a", "-p", pid, "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fn")
-	if e != nil {
+	// Check the complete set of listening sockets owned by this job. A
+	// wildcard or an additional port must not satisfy an explicit binding.
+	out, e := command("/usr/sbin/lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN", "-Fn")
+	if e != nil || len(addresses) == 0 {
 		return false
 	}
-	found := false
+	pending := map[string]bool{}
+	for _, addr := range addresses {
+		pending[addr] = true
+	}
 	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.HasPrefix(line, "n") {
+		addr, ok := strings.CutPrefix(line, "n")
+		if !ok {
 			continue
 		}
-		if loopback && line != "n127.0.0.1:"+strconv.Itoa(port) {
+		if !pending[addr] {
 			return false
 		}
-		found = true
+		delete(pending, addr)
 	}
-	return found
+	return len(pending) == 0
 }
 func (s site) running(a slot) bool {
-	return listener(pushLabel, s.PushPort, a.Main+" serve "+s.State, true)
+	return listener(pushLabel, a.Main+" serve "+s.State, portAddr(s.PushPort))
 }
 func available(address string) bool {
 	l, e := net.Listen("tcp", address)

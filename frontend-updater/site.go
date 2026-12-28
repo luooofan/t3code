@@ -33,6 +33,8 @@ type site struct {
 	Prefix, Conf, State, Root, Host, Authority                 string
 	Port                                                       int
 	Adopted                                                    bool
+	SecondListen                                               string
+	NginxStderr, NginxForeground                               bool
 	ConfHash, AgentHash, ScheduleHash, Template                string
 }
 
@@ -108,8 +110,19 @@ func (s site) render() ([]byte, error) {
 	e = t.Execute(&b, s)
 	return b.Bytes(), e
 }
+func (s site) nginxCommand(path string, args ...string) error {
+	args = append(args, "-p", s.Prefix+"/", "-c", path)
+	if s.NginxStderr {
+		args = append(args, "-e", "stderr")
+	}
+	if s.NginxForeground {
+		args = append(args, "-g", "daemon off;")
+	}
+	_, err := command(s.Nginx, args...)
+	return err
+}
 func (s site) checkNginx(path string) error {
-	if _, e := command(s.Nginx, "-t", "-p", s.Prefix+"/", "-c", path); e != nil {
+	if e := s.nginxCommand(path, "-t"); e != nil {
 		return errors.New("nginx -t failed under managed prefix, check certificate, auth_request and paths")
 	}
 	return nil
@@ -118,8 +131,7 @@ func (s site) reload() error {
 	if e := s.checkNginx(s.Conf); e != nil {
 		return e
 	}
-	_, e := command(s.Nginx, "-p", s.Prefix+"/", "-c", s.Conf, "-s", "reload")
-	return e
+	return s.nginxCommand(s.Conf, "-s", "reload")
 }
 func (s site) leaf() (*x509.Certificate, error) {
 	raw, e := os.ReadFile(s.Cert)
@@ -143,16 +155,49 @@ func (s site) localAddress() string {
 	}
 	return net.JoinHostPort(ip, strconv.Itoa(s.Port))
 }
+func (s site) bindings() []string {
+	primary := s.Listen
+	if primary == "0.0.0.0" {
+		primary = "*"
+	}
+	hosts := []string{primary}
+	if s.SecondListen != "" {
+		hosts = append(hosts, s.SecondListen)
+	}
+	for i, h := range hosts {
+		hosts[i] = net.JoinHostPort(h, strconv.Itoa(s.Port))
+	}
+	return hosts
+}
+func (s site) httpsRunning() bool {
+	return listener(httpsLabel, s.Nginx, s.bindings()...)
+}
+
+var dialSite = (&net.Dialer{}).DialContext
+
 func (s site) webProbe() error {
 	leaf, e := s.leaf()
 	if e != nil {
 		return e
 	}
+	// Never pool connections across bindings. Both addresses must serve the
+	// same origin, leaf certificate, index and Worker, including after a swap.
+	for i, addr := range s.bindings() {
+		if i == 0 {
+			addr = s.localAddress()
+		}
+		if err := s.probeAddress(addr, leaf); err != nil {
+			return fmt.Errorf("HTTPS binding %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+func (s site) probeAddress(addr string, leaf *x509.Certificate) error {
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: s.Host, MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", s.localAddress())
+			return dialSite(ctx, "tcp", addr)
 		}}
 	defer tr.CloseIdleConnections()
 	cl := http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: noRedirect}
@@ -198,7 +243,7 @@ func (u updater) probe(d deployment) error {
 			return err
 		}
 	}
-	if !listener(httpsLabel, s.Port, s.Nginx, false) {
+	if !s.httpsRunning() {
 		return errors.New("user HTTPS process or port mismatch")
 	}
 	return s.webProbe()
@@ -328,34 +373,60 @@ func (u updater) discover() (deployment, error) {
 		return d, e
 	}
 	var cfg struct {
-		Origin string
-		Port   int
+		Origin, Server, Runtime string
+		Port                    int
 	}
 	if readJSON(filepath.Join(s.State, "config.json"), &cfg) != nil {
 		return d, errors.New("cannot read existing local sender settings")
 	}
 	s.Origin, s.PushPort = cfg.Origin, cfg.Port
+	// The sender is an independent source of truth for the T3 upstream.
+	// Never infer the expected port from the proxy being checked.
+	if cfg.Runtime != "" {
+		var rt struct{ Origin string }
+		if !filepath.IsAbs(cfg.Runtime) || readJSON(cfg.Runtime, &rt) != nil {
+			return d, errOffline
+		}
+		cfg.Server = rt.Origin
+	}
+	server, e := url.Parse(cfg.Server)
+	if e != nil || server.Scheme != "http" || cfg.Server != "http://"+server.Host || (server.Hostname() != "127.0.0.1" && server.Hostname() != "localhost" && server.Hostname() != "::1") {
+		return d, errors.New("cannot confirm local desktop Server from sender configuration")
+	}
+	s.ServerPort, _ = strconv.Atoi(server.Port())
 	args, e = u.agentArgs(httpsLabel)
 	if e != nil {
 		return d, e
 	}
+	if len(args)%2 != 1 {
+		return d, errors.New("incomplete nginx arguments")
+	}
 	s.Nginx = args[0]
-	for i := 1; i+1 < len(args); i += 2 {
-		switch args[i] {
-		case "-p":
-			s.Prefix = filepath.Clean(args[i+1])
-		case "-c":
-			s.Conf = args[i+1]
-		case "-g":
-			if strings.TrimSpace(args[i+1]) != "daemon off;" {
-				return d, errors.New("unknown nginx global options")
-			}
+	seen := map[string]bool{}
+	for i := 1; i < len(args); i += 2 {
+		flag, value := args[i], args[i+1]
+		if seen[flag] || value == "" {
+			return d, errors.New("duplicate or empty nginx option")
+		}
+		seen[flag] = true
+		switch {
+		case flag == "-p":
+			s.Prefix = filepath.Clean(value)
+		case flag == "-c":
+			s.Conf = value
+		case flag == "-g" && strings.TrimSpace(value) == "daemon off;":
+			s.NginxForeground = true
+		case flag == "-e" && value == "stderr":
+			s.NginxStderr = true
 		default:
-			return d, errors.New("unknown nginx options")
+			return d, errors.New("unknown nginx option or value")
 		}
 	}
+	if !seen["-p"] || !seen["-c"] {
+		return d, errors.New("expected nginx prefix and configuration")
+	}
 	parent, e := filepath.EvalSymlinks(s.Prefix)
-	if e != nil || parent != s.Prefix || s.Prefix != filepath.Join(u.home, ".t3", "web-https") || len(args)%2 != 1 {
+	if e != nil || parent != s.Prefix || s.Prefix != filepath.Join(u.home, ".t3", "web-https") {
 		return d, errors.New("refuse system or shared Nginx prefix")
 	}
 	if !filepath.IsAbs(s.Conf) {
@@ -409,69 +480,6 @@ func (u updater) baseline(d *deployment) error {
 	d.Active.WebTree, err = treeHash(u.live)
 	return err
 }
-func (s *site) scan() error {
-	raw, e := os.ReadFile(s.Conf)
-	if e != nil {
-		return e
-	}
-	text := regexp.MustCompile(`(?m)#.*$`).ReplaceAllString(string(raw), "")
-	if len(regexp.MustCompile(`\bserver\s*\{`).FindAllString(text, -1)) != 1 {
-		return errors.New("expected exactly one user HTTPS site")
-	}
-	one := func(pattern string) string {
-		m := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
-		if len(m) != 1 {
-			return ""
-		}
-		return strings.Trim(strings.TrimSpace(m[0][1]), "\"'")
-	}
-	for _, m := range regexp.MustCompile(`(?m)^\s*include\s+([^;]+);`).FindAllStringSubmatch(text, -1) {
-		if filepath.Base(strings.Trim(m[1], "\"'")) != "mime.types" {
-			return errors.New("unknown Nginx include, inspect custom sites before adoption")
-		}
-	}
-	if one(`\broot\s+([^;]+);`) != s.Root {
-		return errors.New("expected one shared custom-frontend root")
-	}
-	s.Cert = one(`\bssl_certificate\s+([^;]+);`)
-	s.Key = one(`\bssl_certificate_key\s+([^;]+);`)
-	for _, p := range []*string{&s.Cert, &s.Key} {
-		if !filepath.IsAbs(*p) {
-			*p = filepath.Join(s.Prefix, *p)
-		}
-		if *p == s.Prefix || !safePath(*p) || under(s.Root, *p) {
-			return errors.New("unrecognized certificate location")
-		}
-	}
-	listen := one(`\blisten\s+([^;\s]+)[^;]*\bssl\b[^;]*;`)
-	if !strings.Contains(listen, ":") {
-		listen = "0.0.0.0:" + listen
-	}
-	host, port, e := net.SplitHostPort(listen)
-	if e != nil || net.ParseIP(host) == nil {
-		return errors.New("unknown HTTPS listener")
-	}
-	s.Listen = host
-	backend := regexp.MustCompile(`proxy_pass\s+http://127\.0\.0\.1:(\d+)`).FindAllStringSubmatch(text, -1)
-	for _, m := range backend {
-		p, _ := strconv.Atoi(m[1])
-		if p != s.PushPort {
-			if s.ServerPort != 0 && s.ServerPort != p {
-				return errors.New("ambiguous T3 backend")
-			}
-			s.ServerPort = p
-		}
-	}
-	if s.PushPort == 0 || s.parseOrigin() != nil || port != strconv.Itoa(s.Port) {
-		return errors.New("sender origin, port or upstream mismatch")
-	}
-	for _, pattern := range []string{`auth_request\s+/_paired_browser_check\s*;`, `location\s+=?\s*/_paired_browser_check\s*\{[^}]*internal\s*;`, `127\.0\.0\.1:` + strconv.Itoa(s.PushPort) + `/_t3-push/status`, `proxy_set_header\s+Authorization\s+(""|'')\s*;`, `\$(http_)?host\b`, `\$http_cookie`, `\$http_origin`, `\$http_upgrade`, `/\.well-known/`, `/notification-sw\.js`, `/api/`, `/ws`, `client_max_body_size`, `\b(geo|allow)\s`} {
-		if !regexp.MustCompile("(?i)" + pattern).MatchString(text) {
-			return errors.New("unrecognized user routing or access guard: " + pattern + " (kept unchanged)")
-		}
-	}
-	return nil
-}
 func (u updater) lanStatus(d deployment) {
 	s := d.Site
 	fmt.Println("Managed frontend:", d.Active.Version, d.Active.Web, "release:", d.Active.Commit, "stopped:", d.Stopped)
@@ -489,8 +497,9 @@ func (u updater) lanStatus(d deployment) {
 	} else {
 		fmt.Println("Login/hourly job: absent or unexpected")
 	}
-	fmt.Println("HTTPS homepage and Worker match:", s.webProbe() == nil)
-	fmt.Println("HTTPS listener:", s.Port, listener(httpsLabel, s.Port, s.Nginx, false), "Server:", s.backendUp())
+	listening := s.httpsRunning()
+	fmt.Println("HTTPS homepage and Worker match:", listening && s.webProbe() == nil)
+	fmt.Println("HTTPS port:", s.Port, "bindings:", len(s.bindings()), "listeners match:", listening, "Server:", s.backendUp())
 	if leaf, e := s.leaf(); e == nil {
 		fmt.Println("Host matches, certificate expires:", validity(leaf.NotAfter, 30))
 	} else {

@@ -27,6 +27,25 @@ cp t3code-web.zip t3code-web-push.zip t3code-deployment.json update-frontend.sh 
 
 ## 已有 Mac 接管
 
+### 只读兼容性复核
+
+只运行当前开发提交编译的临时程序。不需要安装、替换更新器或下载正式发布包。请保持原站点、桌面 Server 和推送任务运行。在仓库根目录、已具备 Go 工具链的测试环境中执行以下命令。
+
+```sh
+git rev-parse HEAD
+tmp="$(mktemp -d)"
+(cd frontend-updater && go build -trimpath -o "$tmp/t3-frontend" .) &&
+  "$tmp/t3-frontend" lan adopt
+```
+
+连续运行两次预览，记录各自退出码。核对三个用户任务，确认 Nginx 和推送 PID、配置文件及私密状态文件的修改时间与订阅数量未变。预览不会执行 nginx -t 或重载。只需反馈脱敏结果。现场复核到此结束，不执行下面的安装命令。
+
+对于原有双监听站点，检查同一 TLS 端口的回环和本机明确 IPv4 地址，核对实际进程的全部监听。使用原 HTTPS 主机名逐个比较站点证书、首页和 Worker。推送上游取自原 serve 目录中的配置，桌面上游按其中指定的运行记录或固定回环地址复核。仅 HTTPS 常驻任务可以在 KeepAlive 为 true 时省略 RunAtLoad。保留原 plist、相对配置名和 -e stderr 日志策略。原有网段和合并代理路由原样保留，不套用新机模板。无法验证的加载参数、绑定或代理规则会阻止接管。
+
+### 确认启用后
+
+只读预览通过与线上发布完整性分别验证。正式联动升级要求 deployment-protocol 返回 1，并且同组四份发布文件和摘要完整。旧发布缺件时不会拆开更新。
+
 先在旧更新器仍在运行时用试装包中的 `"$trial" lan adopt` 只读预览。确认三个用户任务、同一前端目录、证书和服务健康。确认后执行 `"$trial" install --binary-only`，仅换更新器。正式渠道升级的旧工具会先完成本轮，**下一次运行**才使用新工具。可运行 `"$up" deployment-protocol` 核对返回 1。
 
 ```sh
