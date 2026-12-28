@@ -1,6 +1,6 @@
 # Mac 局域网 HTTPS 和 Web Push
 
-仅限当前登录用户。**仅用桌面版无需执行本页命令**。普通更新不会配置网络、安装软件、修改证书信任或签发会话。以下命令不使用 sudo。现有正式版需等到包含四个文件的新发布完成才能在线成组升级。离线试装先看下一节。
+仅限当前登录用户。**仅用桌面版无需执行本页命令**。普通更新不会配置网络、安装软件、修改证书信任或签发会话。以下命令不使用 sudo。已在使用局域网站点的用户可直接跳到[已有 Mac 接管](#已有-mac-接管)。
 
 ## 云端试装包
 
@@ -23,40 +23,68 @@ test -x "$up" && mkdir -p "$HOME/.t3/frontend-updater/trial"
 cp t3code-web.zip t3code-web-push.zip t3code-deployment.json update-frontend.sh "$HOME/.t3/frontend-updater/trial/"
 ```
 
-正式版发布后用新渠道的 `install.sh --binary-only` 换回正式更新器，运行 `"$up" check`。已接管时不能换回只懂单个 ZIP 的旧工具。
+试装结束后用正式渠道的 `install.sh --binary-only` 换回正式更新器，运行 `"$up" check`。已接管时不能换回只懂单个 ZIP 的旧工具。
 
 ## 已有 Mac 接管
 
-### 只读兼容性复核
+### 从 GitHub 下载正式更新器并预览
 
-只运行当前开发提交编译的临时程序。不需要安装、替换更新器或下载正式发布包。请保持原站点、桌面 Server 和推送任务运行。在仓库根目录、已具备 Go 工具链的测试环境中执行以下命令。
+保持桌面 Server、推送任务和原站点运行。使用 [frontend-updater 发布页](https://github.com/luooofan/t3code/releases/tag/frontend-updater) 的独立更新器。该渠道标记为预发布，以便把 Latest 留给前端。无需编译或安装试装版。
+
+以下命令将更新器下载到临时目录，核对 SHA-256 和接管协议，再执行只读预览。请在同一终端完成后续步骤。任一步失败就停下，保留原配置。
 
 ```sh
-git rev-parse HEAD
-tmp="$(mktemp -d)"
-(cd frontend-updater && go build -trimpath -o "$tmp/t3-frontend" .) &&
-  "$tmp/t3-frontend" lan adopt
+tmp="$(mktemp -d)" && (
+  set -eu
+  cd "$tmp"
+  base=https://github.com/luooofan/t3code/releases/download/frontend-updater
+  case "$(uname -m)" in
+    arm64) name=t3-frontend-darwin-arm64 ;;
+    x86_64) name=t3-frontend-darwin-amd64 ;;
+    *) exit 1 ;;
+  esac
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+    name=t3-frontend-darwin-arm64
+  fi
+  curl -fsSL --retry 3 "$base/SHA256SUMS" -o SHA256SUMS
+  expected=$(awk -v name="$name" '$2 == name {print $1}' SHA256SUMS)
+  test "${#expected}" -eq 64
+  curl -fsSL --retry 3 "$base/$name?sha256=$expected" -o t3-frontend
+  printf '%s  t3-frontend\n' "$expected" | shasum -a 256 -c -
+  chmod 700 t3-frontend
+  ./t3-frontend version
+  test "$(./t3-frontend deployment-protocol)" = 1
+  ./t3-frontend lan adopt
+)
 ```
 
-连续运行两次预览，记录各自退出码。核对三个用户任务，确认 Nginx 和推送 PID、配置文件及私密状态文件的修改时间与订阅数量未变。预览不会执行 nginx -t 或重载。只需反馈脱敏结果。现场复核到此结束，不执行下面的安装命令。
+核对更新器版本与发布说明中的构建提交一致。确认原三个用户任务、共享前端目录、证书、订阅数量和事件流状态。可重复运行 `"$tmp/t3-frontend" lan adopt`。预览不会执行 nginx -t、重载或写入接管记录。只做兼容性复核时到此结束。
 
 对于原有双监听站点，检查同一 TLS 端口的回环和本机明确 IPv4 地址，核对实际进程的全部监听。使用原 HTTPS 主机名逐个比较站点证书、首页和 Worker。推送上游取自原 serve 目录中的配置，桌面上游按其中指定的运行记录或固定回环地址复核。仅 HTTPS 常驻任务可以在 KeepAlive 为 true 时省略 RunAtLoad。保留原 plist、相对配置名和 -e stderr 日志策略。原有网段和合并代理路由原样保留，不套用新机模板。无法验证的加载参数、绑定或代理规则会阻止接管。
 
 ### 确认启用后
 
-只读预览通过与线上发布完整性分别验证。正式联动升级要求 deployment-protocol 返回 1，并且同组四份发布文件和摘要完整。旧发布缺件时不会拆开更新。
+预览通过后，确认桌面版本对应的 `vX.Y.Z-custom` 发布包含 `t3code-web.zip`、`t3code-web-push.zip`、`update-frontend.sh` 和 `t3code-deployment.json`。以发布说明和清单中的实际构建提交、文件大小及摘要为准。旧 Git 标签可能指向更早的提交。缺件或摘要不符时等待发布完成。
 
-先在旧更新器仍在运行时用试装包中的 `"$trial" lan adopt` 只读预览。确认三个用户任务、同一前端目录、证书和服务健康。确认后执行 `"$trial" install --binary-only`，仅换更新器。正式渠道升级的旧工具会先完成本轮，**下一次运行**才使用新工具。可运行 `"$up" deployment-protocol` 核对返回 1。
+明确同意接管后再执行下列命令。`install --binary-only` 仅替换更新器，保留现有登录及每小时任务。如果旧工具已自行升级，**下一次运行**才使用新逻辑。遇到更新锁占用时等待本轮结束，不要删除锁文件。
 
 ```sh
 up="$HOME/.t3/frontend-updater/t3-frontend"
-"$up" lan adopt
-"$up" lan adopt --apply
-"$up" update
-"$up" status
-# 需要撤回已完成的成组更新时执行
-# "$up" rollback
+(
+  set -eu
+  test -n "$tmp"
+  test "$("$tmp/t3-frontend" deployment-protocol)" = 1
+  if ! cmp -s "$tmp/t3-frontend" "$up"; then
+    "$tmp/t3-frontend" install --binary-only
+  fi
+  test "$("$up" deployment-protocol)" = 1
+  "$up" lan adopt --apply
+  "$up" update
+  "$up" status
+)
 ```
+
+首次成组更新可能短暂停止推送实例并切换到正式服务包。保留原 Node 路径和私密目录。核对运行版本、单实例、回环健康、事件流、订阅数和 HTTPS 后，再执行一次 `"$up" check` 和 `"$up" status`，确认无变化时没有重启。需要撤回已完成的成组更新且有上一组可用时执行 `"$up" rollback`，不要恢复旧订阅文件。
 
 接管仅保存本机记录，不换证书、不改现有 Nginx 和登录任务、不重启服务。推送私密目录以原 LaunchAgent 的 serve 参数为准，旧测试目录名不能用来判断是否已废弃。保持原主屏幕图标、完整 HTTPS 源、Cookie、配对、偏好、只读令牌、VAPID 和存储密钥。不要执行 init、重新签发、清数据或为验证先退订。旧站点必须是独立用户前缀，原网络规则作为本地覆盖项保留。未知 include、多站点、非标准参数、外部改动和无法验证的实际进程会阻止接管或更新。先对照本机原始文件修复差异再预览，不能为通过检查删掉访问控制。不要发送原始配置或日志给他人。
 
