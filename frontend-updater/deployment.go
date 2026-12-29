@@ -225,7 +225,7 @@ func (u updater) prepare(d deployment, version string, auto bool) (slot, string,
 			return old, "", err
 		}
 		code := filepath.Join(stage, "tools", "web-push")
-		target := filepath.Join(u.home, ".t3", "web-push", "releases", m.Commit)
+		target := filepath.Join(u.releasesDir(), m.Commit)
 		if err = checkCode(d.Site.Node, code); err != nil {
 			return old, "", err
 		}
@@ -250,7 +250,7 @@ func (u updater) prepare(d deployment, version string, auto bool) (slot, string,
 			if got, e := treeHash(filepath.Join(target, "tools", "web-push")); e != nil || got != next.ServiceTree {
 				return old, "", errors.New("local edits in staged sender, refusing overwrite")
 			}
-		} else if err = os.Rename(stage, target); err != nil {
+		} else if err = u.stageTree(d, stage, target, filepath.Join(target, "tools", "web-push"), next.ServiceTree); err != nil {
 			return old, "", err
 		}
 		next.Main = filepath.Join(target, "tools", "web-push", "main.mjs")
@@ -263,7 +263,7 @@ func (u updater) prepare(d deployment, version string, auto bool) (slot, string,
 	var swap string
 	if old.WebTree != next.WebTree {
 		swap = work + "-web"
-		if err = os.Rename(filepath.Join(work, webFile+".dir"), swap); err != nil {
+		if err = u.stageTree(d, filepath.Join(work, webFile+".dir"), swap, swap, next.WebTree); err != nil {
 			return old, "", err
 		}
 	}
@@ -309,7 +309,11 @@ func (u updater) managedUpdate(version string, auto, detect bool) error {
 		}()
 	}
 	if next == d.Active {
-		return u.probe(d)
+		if err := u.probe(d); err != nil {
+			return err
+		}
+		u.prune(d)
+		return nil
 	}
 	if detect {
 		v, e := u.detect()
@@ -324,7 +328,11 @@ func (u updater) managedUpdate(version string, auto, detect bool) error {
 		if err = u.probe(d); err != nil {
 			return err
 		}
-		return saveJSON(u.path(managedFile), after)
+		if err = saveJSON(u.path(managedFile), after); err != nil {
+			return err
+		}
+		u.prune(after)
+		return nil
 	}
 	after.Previous, after.Spare = &d.Active, swap
 	return u.change(transaction{d, after, swap})
@@ -363,9 +371,7 @@ func (u updater) change(t transaction) error {
 	if err := removeFile(u.path(journalFile)); err != nil {
 		return err
 	}
-	if old := t.Before.Spare; old != "" && old != t.Swap && filepath.Dir(old) == u.dir && strings.HasPrefix(filepath.Base(old), "prepare-") && strings.HasSuffix(old, "-web") {
-		_ = os.RemoveAll(old)
-	}
+	u.prune(t.After)
 	fmt.Println("Installed deployment", t.After.Active.Version, t.After.Active.Commit)
 	return nil
 }

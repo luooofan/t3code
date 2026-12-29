@@ -58,6 +58,12 @@ func (u updater) installBinary(stage string) error {
 			return errors.New("refusing updater without managed deployment support")
 		}
 	}
+	// A repeated manual install must not evict the last distinct binary.
+	if installed, err := fileHash(u.exe()); err == nil {
+		if candidate, err := fileHash(stage); err == nil && candidate == installed {
+			return removeFile(stage)
+		}
+	}
 	return replace(u.exe(), stage, u.path("previous-updater.bin"), checkBinary)
 }
 

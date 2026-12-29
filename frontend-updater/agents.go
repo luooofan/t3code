@@ -240,18 +240,19 @@ func validity(t time.Time, days int) string {
 	}
 	return label
 }
-func (s site) backup() (string, error) {
-	parent := filepath.Join(filepath.Dir(s.State), ".t3-private-backups")
+func (s site) backup(from, to slot) (string, error) {
+	parent := s.backupsDir()
 	if e := os.MkdirAll(parent, 0700); e != nil {
 		return "", e
 	}
-	if !privateDir(parent) {
+	if !privateDir(parent) || !isolated(parent) || under(parent, s.State) {
 		return "", errors.New("unsafe private backup directory")
 	}
-	dest, e := os.MkdirTemp(parent, "offline-")
+	dest, e := os.MkdirTemp(parent, ".partial-")
 	if e != nil {
 		return "", e
 	}
+	defer os.RemoveAll(dest)
 	e = filepath.WalkDir(s.State, func(p string, d os.DirEntry, e error) error {
 		if e != nil || p == s.State {
 			return e
@@ -272,7 +273,30 @@ func (s site) backup() (string, error) {
 	if e != nil {
 		return "", errors.New("private backup failed")
 	}
-	return dest, nil
+	before, e := s.summary(from)
+	if e != nil {
+		return "", e
+	}
+	after, e := s.summary(to)
+	if e != nil || before.Count != after.Count {
+		return "", errors.New("subscription count changed during offline validation")
+	}
+	for _, name := range []string{"config.json", "subscriptions.bin"} {
+		original := filepath.Join(s.State, name)
+		if !exists(original) {
+			continue
+		}
+		a, e := fileHash(original)
+		b, f := fileHash(filepath.Join(dest, name))
+		if e != nil || f != nil || a != b {
+			return "", errors.New("protected state changed during offline validation")
+		}
+	}
+	complete := filepath.Join(parent, s.backupPrefix()+strconv.FormatInt(time.Now().UnixNano(), 10))
+	if exists(complete) || os.Rename(dest, complete) != nil {
+		return "", errors.New("private backup commit failed")
+	}
+	return complete, nil
 }
 func privateDir(path string) bool {
 	st, e := os.Lstat(path)
@@ -342,28 +366,8 @@ func (u updater) applyPair(t transaction, recovering bool) error {
 				return err
 			}
 			if !recovering {
-				dir, e := s.backup()
-				if e != nil {
+				if _, e := s.backup(from.Active, to.Active); e != nil {
 					return e
-				}
-				before, e := s.summary(from.Active)
-				if e != nil {
-					return e
-				}
-				after, e := s.summary(to.Active)
-				if e != nil || before.Count != after.Count {
-					return errors.New("subscription count changed during offline validation")
-				}
-				for _, name := range []string{"config.json", "subscriptions.bin"} {
-					original := filepath.Join(s.State, name)
-					if !exists(original) {
-						continue
-					}
-					a, e := fileHash(original)
-					b, f := fileHash(filepath.Join(dir, name))
-					if e != nil || f != nil || a != b {
-						return errors.New("protected state changed during offline validation")
-					}
 				}
 			}
 			if err := writeAtomic(path, []byte(to.Active.PushPlist)); err != nil {

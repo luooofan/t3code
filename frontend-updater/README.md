@@ -75,6 +75,8 @@ $up = "$HOME\.t3\frontend-updater\t3-frontend.exe"
 
 **GitHub API 限流**。如果本机已用 GitHub CLI 登录 github.com，更新器会通过 `gh auth token --hostname github.com` 读取当前凭证。凭证仅在进程内使用，只发给本仓库的 HTTPS Release 元数据接口。下载、重定向和日志都不携带凭证。未安装 CLI、未登录、读取超时或凭证返回 401 时仍可匿名检查。若匿名请求遭到限流，可用 `gh auth login --hostname github.com` 登录后再运行 `update`。
 
+**自动清理**。前端和更新器各保留当前版和上一版，分别通过前端文件校验和程序启动检查后轮换。重复安装相同的更新器会保留原来的上一版。已接管的 Mac 还会在站点健康检查通过后[清理旧推送版本和私密快照](LAN.md#自动清理)，沿用登录和每小时任务。
+
 **已装旧版**。旧更新器会在下一次成功检查时从原有的 `frontend-updater` 标签升级自身，之后一次检查才会使用新逻辑。若旧程序一直返回 403，可等待匿名额度恢复，或重新运行上方安装命令。无需重新选择同一个前端目录。
 
 **版本还没跟上**。先看 `status`，确认桌面版本正确。检查 [自动迁移](https://github.com/luooofan/t3code/actions/workflows/custom-frontend-sync.yml) 和 [Releases](https://github.com/luooofan/t3code/releases)。云端和本地各自每小时检查一次，发布时间和设备检查时间之间可能有延迟。若出现 404，请等待对应版本发布。网络或 API 限流错误会在下一轮重试。若旧前端与新版桌面不兼容，可先从 View 菜单切回内置前端，匹配版本可用后重新选择目录。

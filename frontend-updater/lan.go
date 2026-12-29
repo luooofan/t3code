@@ -608,9 +608,17 @@ func (u updater) recoverInstall() error {
 		if e != nil || d.Active != tx.After.Active {
 			return errors.New("review interrupted enrollment")
 		}
-		if tx.Swap != "" && filepath.Dir(tx.Swap) == u.dir && strings.HasPrefix(filepath.Base(tx.Swap), "prepare-") {
-			if h, e := treeHash(tx.Swap); e == nil && h == tx.Before.Active.WebTree {
-				_ = os.RemoveAll(tx.Swap)
+		// The first LAN install replaces a standalone frontend. There is no
+		// previous managed pair yet, but this is still the previous web build.
+		if tx.Swap != "" {
+			r, err := u.inventory(d)
+			if err != nil {
+				return err
+			}
+			r.Web = tx.Swap
+			r.Trees[tx.Swap] = tx.Before.Active.WebTree
+			if err := saveJSON(u.path(retentionFile), r); err != nil {
+				return err
 			}
 		}
 		if e = removeFile(u.path("install.pending")); e != nil {

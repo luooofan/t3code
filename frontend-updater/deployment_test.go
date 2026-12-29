@@ -440,3 +440,209 @@ func TestPackagedNodeModules(t *testing.T) {
 		t.Fatal("unexpected initialization or diagnostics")
 	}
 }
+
+func TestRetentionAcrossPartialUpdatesAndRollback(t *testing.T) {
+	f, r := setupMac(t)
+	must(t, f.adopt(true))
+	install := func() deployment {
+		t.Helper()
+		must(t, f.update("0.1.18", true))
+		d, err := f.loadDeployment()
+		must(t, err)
+		return d
+	}
+	// Also exercise migration of the last standalone updater slot.
+	prior := f.path("previous")
+	must(t, writeConfig(filepath.Join(prior, "index.html"), `T3 Code <script src="/assets/x.js"></script>`))
+	must(t, writeConfig(filepath.Join(prior, "assets/x.js"), "prior"))
+	idx, e := inspect(prior)
+	must(t, e)
+	must(t, saveJSON(filepath.Join(prior, stampName), stamp{"0.1.17", checksum([]byte("prior")), idx}))
+	a := install()
+	if exists(prior) || !exists(a.Spare) || !exists(f.oldMain) {
+		t.Fatal("first managed update did not rotate the standalone slot")
+	}
+	// A pre-retention installation has only deployment.json to identify the pair.
+	must(t, os.Remove(f.path(retentionFile)))
+	r.files[webFile] = bundle(t, "only web", "notification-sw.js")
+	r.publish(strings.Repeat("c", 40))
+	b := install()
+	if exists(a.Spare) || !exists(b.Spare) || !exists(f.oldMain) || f.starts != 1 {
+		t.Fatal("web-only rotation disturbed the previous sender")
+	}
+	// Same commit, two different sender downloads, both in the repack layout.
+	sender := func(body string) {
+		r.files[pushFile] = zipData(t, map[string]string{"tools/web-push/main.mjs": body})
+		r.publish(a.Active.Commit)
+	}
+	sender("repack 1")
+	c := install()
+	if exists(f.oldMain) || !exists(a.Active.Main) || !exists(b.Spare) || c.Spare != "" || !strings.Contains(c.Active.Main, "/repacked/") {
+		t.Fatal("sender-only rotation lost web history or kept stale sender")
+	}
+	sender("repack 2")
+	d := install()
+	if exists(a.Active.Main) || !exists(c.Active.Main) || !exists(d.Active.Main) || !exists(b.Spare) {
+		t.Fatal("repack rotation must use actual service paths")
+	}
+	state := filepath.Join(f.s.State, "subscriptions.bin")
+	must(t, writeConfig(state, "after revocation"))
+	must(t, f.run([]string{"rollback"}))
+	if got := install(); got.Active != c.Active || !exists(d.Active.Main) || !exists(b.Spare) {
+		t.Fatal("rollback or held check pruned the other half of the pair")
+	}
+	r.files[webFile] = bundle(t, "final", "notification-sw.js")
+	sender("repack 3")
+	last := install()
+	if exists(b.Spare) || exists(d.Active.Main) || !exists(c.Active.Main) || !exists(last.Active.Main) || !exists(last.Spare) {
+		t.Fatal("obsolete builds survived or rollback target disappeared")
+	}
+	must(t, f.run([]string{"rollback"}))
+	if f.active() != c.Active || f.main != c.Active.Main {
+		t.Fatal("could not roll back to the retained pair")
+	}
+	if b, e := os.ReadFile(state); e != nil || string(b) != "after revocation" {
+		t.Fatal("retention changed live subscriptions")
+	}
+	snapshots, e := os.ReadDir(f.s.backupsDir())
+	must(t, e)
+	if len(snapshots) != 2 {
+		t.Fatalf("got %d backups after rollback", len(snapshots))
+	}
+}
+
+func TestRetentionWaitsForHealthAndCommit(t *testing.T) {
+	f, r := setupMac(t)
+	must(t, f.adopt(true))
+	must(t, f.update("0.1.18", true))
+	before, err := f.loadDeployment()
+	must(t, err)
+	oldest, err := f.s.backup(before.Active, before.Active)
+	must(t, err)
+	past := time.Unix(1000, 0)
+	must(t, os.Chtimes(oldest, past, past))
+	r.files[webFile] = bundle(t, "fails", "notification-sw.js")
+	r.files[pushFile] = zipData(t, map[string]string{"tools/web-push/main.mjs": "fails"})
+	r.publish(strings.Repeat("c", 40))
+	f.fail = true
+	if f.update("0.1.18", true) == nil || f.main != before.Active.Main || !exists(oldest) || !exists(before.Spare) || !exists(f.oldMain) {
+		t.Fatal("failed launch must preserve both versions and all snapshots")
+	}
+	failed := filepath.Join(f.releasesDir(), strings.Repeat("c", 40))
+	if !exists(failed) {
+		t.Fatal("expected a staged sender")
+	}
+	r.publish(strings.Repeat("d", 40))
+	next, swap, err := f.prepare(before, "0.1.18", true)
+	must(t, err)
+	after := before
+	after.Active, after.Spare, after.Previous = next, swap, &before.Active
+	tx := transaction{before, after, swap}
+	must(t, saveJSON(f.path(journalFile), tx))
+	must(t, f.applyPair(tx, false))
+	must(t, saveJSON(f.path(managedFile), after))
+	f.prune(after)
+	if !exists(oldest) || !exists(failed) || !exists(before.Spare) || !exists(f.oldMain) {
+		t.Fatal("pruned while commit journal still present")
+	}
+	must(t, f.recoverDeployment())
+	f.invalid = true
+	if f.update("0.1.18", true) == nil || !exists(oldest) || !exists(failed) {
+		t.Fatal("cleanup ran on invalid config")
+	}
+	f.invalid = false
+	starts := f.starts
+	must(t, f.update("0.1.18", true))
+	must(t, f.update("0.1.18", true))
+	if f.starts != starts || exists(oldest) || exists(failed) || exists(before.Spare) || exists(f.oldMain) || !exists(before.Active.Main) || !exists(swap) {
+		t.Fatal("healthy no-op check did not finish deferred cleanup safely")
+	}
+}
+
+func TestRetentionProtectsUnknownAndEditedFiles(t *testing.T) {
+	f, r := setupMac(t)
+	must(t, f.adopt(true))
+	must(t, f.update("0.1.18", true))
+	d, err := f.loadDeployment()
+	must(t, err)
+	edited := filepath.Join(d.Spare, "user-file")
+	unknown := filepath.Join(f.releasesDir(), strings.Repeat("e", 40), "tools", "web-push", "main.mjs")
+	for _, p := range []string{edited, unknown, f.oldMain} {
+		must(t, writeConfig(p, "manual"))
+	}
+	r.files[webFile] = bundle(t, "replacement", "notification-sw.js")
+	r.files[pushFile] = zipData(t, map[string]string{"tools/web-push/main.mjs": "replacement"})
+	r.publish(strings.Repeat("d", 40))
+	must(t, f.update("0.1.18", true))
+	if !exists(edited) || !exists(unknown) || !exists(f.oldMain) {
+		t.Fatal("removed unowned or locally edited files")
+	}
+	// A forged, even correctly fingerprinted, path cannot escape a release root.
+	outside := filepath.Join(f.home, "unmanaged")
+	must(t, writeConfig(filepath.Join(outside, "main.mjs"), "keep"))
+	link := filepath.Join(f.releasesDir(), strings.Repeat("f", 40))
+	must(t, os.Symlink(outside, link))
+	sibling := filepath.Join(outside, "tools", "web-push")
+	must(t, writeConfig(filepath.Join(sibling, "main.mjs"), "keep"))
+	for _, p := range []string{outside, filepath.Join(link, "tools", "web-push"), f.s.State, filepath.Dir(f.main), filepath.Dir(d.Active.Main)} {
+		hash, e := treeHash(p)
+		must(t, e)
+		current, e := f.loadDeployment()
+		must(t, e)
+		if f.removeTree(current, p, hash) == nil || !exists(p) {
+			t.Fatal("removed protected path")
+		}
+	}
+	must(t, os.Remove(edited))
+	must(t, writeConfig(f.oldMain, "old sender"))
+	must(t, f.update("0.1.18", true))
+	if exists(d.Spare) || exists(f.oldMain) || !exists(unknown) {
+		t.Fatal("failed to retry cleanup")
+	}
+}
+
+func TestOfflineSnapshotRetention(t *testing.T) {
+	f, _ := setupMac(t)
+	s := f.s
+	dir := s.backupsDir()
+	must(t, os.MkdirAll(dir, 0700))
+	old := func(name string, second int64) string {
+		p := filepath.Join(dir, name)
+		must(t, os.Mkdir(p, 0700))
+		for _, file := range []string{"config.json", "subscriptions.bin"} {
+			must(t, copyFile(filepath.Join(s.State, file), filepath.Join(p, file)))
+		}
+		when := time.Unix(second, 0)
+		must(t, os.Chtimes(p, when, when))
+		return p
+	}
+	older := old("offline-987", 5)
+	latest := old("offline-2", 6)
+	manual := old("offline-manual", 7)
+	partial := old(".partial-123", 8)
+	foreign := old("offline-123", 9)
+	must(t, writeConfig(filepath.Join(foreign, "config.json"), "different"))
+	incomplete := old("offline-456", 10)
+	must(t, os.Remove(filepath.Join(incomplete, "subscriptions.bin")))
+	link := filepath.Join(dir, "offline-999")
+	must(t, os.Symlink(s.State, link))
+	fresh, err := s.backup(slot{Main: f.main}, slot{Main: f.main})
+	must(t, err)
+	must(t, s.pruneBackups())
+	if exists(older) || !exists(latest) || !exists(fresh) {
+		t.Fatal("wrong snapshot order")
+	}
+	for _, p := range []string{manual, partial, foreign, incomplete, link, s.State} {
+		if !exists(p) {
+			t.Fatal("removed unverified directory")
+		}
+	}
+	must(t, os.Symlink(f.home, filepath.Join(s.State, "unsafe")))
+	if _, err := s.backup(slot{Main: f.main}, slot{Main: f.main}); err == nil {
+		t.Fatal("accepted incomplete snapshot")
+	}
+	must(t, s.pruneBackups())
+	if !exists(latest) || !exists(fresh) {
+		t.Fatal("incomplete backup displaced good copies")
+	}
+}

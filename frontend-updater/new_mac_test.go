@@ -124,6 +124,11 @@ func TestNewMacInstall(t *testing.T) {
 			d, e := u.loadDeployment()
 			must(t, e)
 			must(t, u.probe(d))
+			retained, e := u.inventory(d)
+			must(t, e)
+			if b, e := os.ReadFile(filepath.Join(retained.Web, "assets", "a.js")); e != nil || string(b) != "old" {
+				t.Fatal("first installation lost the preceding standalone frontend")
+			}
 			must(t, u.manageJobs(d, "stop"))
 			if !available(s.localAddress()) {
 				t.Fatal("HTTPS remained active")

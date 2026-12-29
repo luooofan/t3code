@@ -196,6 +196,15 @@ func TestRunningUpdater(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	must(t, checkBinary(u.exe()))
+	// Reinstalling the current build must not rotate the backup into a duplicate.
+	prior, err := fileHash(src)
+	must(t, err)
+	stage := u.path("new" + suffix())
+	must(t, copyFile(candidate, stage))
+	must(t, u.installBinary(stage))
+	if saved, err := fileHash(u.path("previous-updater.bin")); err != nil || saved != prior || exists(stage) {
+		t.Fatal("repeated installation lost the previous updater")
+	}
 	must(t, u.selfUpdate())
 	if f.downloads.Load() != 1 {
 		t.Fatalf("download count %d", f.downloads.Load())
