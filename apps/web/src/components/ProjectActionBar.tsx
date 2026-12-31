@@ -23,7 +23,10 @@ export function ProjectActionBar({
 }) {
   const [layout] = useProjectActionLayout(projectRef);
   if (!layout.enabled) return null;
-  const { rows } = resolveActionLayout(layout, scripts);
+  const hidden = new Set(layout.hidden);
+  const rows = resolveActionLayout(layout, scripts)
+    .map((row) => row.filter((script) => !hidden.has(script.id)))
+    .filter((row) => row.length > 0);
   if (!rows.length) return null;
   return <ActionRows rows={rows} onRunScript={onRunScript} />;
 }

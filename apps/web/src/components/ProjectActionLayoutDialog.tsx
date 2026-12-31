@@ -50,7 +50,10 @@ export function ProjectActionLayoutDialog({
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor),
   );
-  const { rows, hidden } = resolveActionLayout(draft, scripts);
+  const rows = resolveActionLayout(draft, scripts);
+  const hiddenIds = new Set(draft.hidden);
+  const isHidden = (script: ProjectScript) => hiddenIds.has(script.id);
+  const hidden = rows.flat().filter(isHidden);
   const layout = {
     enabled: draft.enabled,
     rows: rows.map((row) => row.map((script) => script.id)),
@@ -63,10 +66,19 @@ export function ProjectActionLayoutDialog({
         if (!open) onClose();
       }}
     >
-      <DialogPopup className="max-w-2xl">
+      <DialogPopup className="max-w-2xl" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>{gt`Edit quick actions`}</DialogTitle>
-          <DialogDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DialogTitle>{gt`Edit quick actions`}</DialogTitle>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <T>Show quick actions</T>
+              <Switch
+                checked={draft.enabled}
+                onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
+              />
+            </label>
+          </div>
+          <DialogDescription className="sr-only">
             <T>
               Drag actions to arrange them above the composer. Hidden actions stay in the Actions
               menu.
@@ -74,14 +86,7 @@ export function ProjectActionLayoutDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <label className="flex items-center gap-2 text-sm">
-            <Switch
-              checked={draft.enabled}
-              onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
-            />
-            <T>Show quick actions</T>
-          </label>
-          {draft.enabled && (
+          {draft.enabled && hidden.length < scripts.length && (
             <DndContext
               sensors={sensors}
               collisionDetection={(args) =>
@@ -97,25 +102,31 @@ export function ProjectActionLayoutDialog({
                 }
               }}
             >
-              <div className="flex flex-col gap-2">
-                {rows.map((row, r) => (
-                  <div
-                    key={row[0]!.id}
-                    className="flex flex-wrap items-stretch gap-2 rounded-lg border border-border/70 bg-muted/60 p-2"
-                  >
-                    {row.map((script, i) => (
-                      <LayoutAction
-                        key={script.id}
-                        script={script}
-                        row={r}
-                        index={i}
-                        onHide={() => setDraft(moveAction(layout, script.id, "hidden"))}
-                      />
-                    ))}
-                    <DropTarget row={r} index={row.length} side="end" />
-                  </div>
-                ))}
-                {rows.length > 0 && <DropTarget row={rows.length} index={0} side="new" />}
+              <div className="flex flex-col gap-3">
+                {rows.map((row, r) =>
+                  row.every(isHidden) ? null : (
+                    <div
+                      key={row[0]!.id}
+                      className="flex flex-wrap items-stretch gap-x-2 gap-y-1.5"
+                    >
+                      {row.map((script, i) =>
+                        isHidden(script) ? null : (
+                          <LayoutAction
+                            key={script.id}
+                            script={script}
+                            row={r}
+                            index={i}
+                            onHide={() =>
+                              setDraft({ ...layout, hidden: [...layout.hidden, script.id] })
+                            }
+                          />
+                        ),
+                      )}
+                      <DropTarget row={r} index={row.length} side="end" />
+                    </div>
+                  ),
+                )}
+                <DropTarget row={rows.length} index={0} side="new" />
               </div>
               {createPortal(
                 <DragOverlay className="pointer-events-none" dropAnimation={null} zIndex={100}>
@@ -133,20 +144,23 @@ export function ProjectActionLayoutDialog({
             </DndContext>
           )}
           {draft.enabled && hidden.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="text-xs text-muted-foreground">
                 <T>Hidden actions</T>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {hidden.map((script) => (
                   <Button
                     key={script.id}
-                    size="sm"
-                    variant="secondary"
+                    size="xs"
+                    variant="ghost-muted"
                     className="max-w-full"
                     aria-label={gt`Show ${{ name: script.name }}`}
                     onClick={() =>
-                      setDraft(moveAction(layout, script.id, Math.max(0, rows.length - 1)))
+                      setDraft({
+                        ...layout,
+                        hidden: layout.hidden.filter((id) => id !== script.id),
+                      })
                     }
                   >
                     <PlusIcon />
@@ -159,8 +173,8 @@ export function ProjectActionLayoutDialog({
             </div>
           )}
         </DialogPanel>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+        <DialogFooter variant="bare">
+          <Button variant="ghost" onClick={onClose}>
             <T>Cancel</T>
           </Button>
           <Button
@@ -191,7 +205,7 @@ function LayoutAction({
   const gt = useGT();
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: script.id });
   return (
-    <div className="relative flex max-w-full items-center rounded-md border bg-popover shadow-xs">
+    <div className="relative flex max-w-full items-center rounded-md border bg-popover">
       <button
         type="button"
         ref={setNodeRef}
@@ -240,7 +254,7 @@ function DropTarget({
       ref={setNodeRef}
       className={cn(
         side === "new"
-          ? "flex items-center justify-center gap-2 rounded-lg border border-dashed p-2 text-xs text-muted-foreground"
+          ? "flex items-center justify-center gap-1.5 rounded-md border border-dashed border-border/60 py-1.5 text-xs text-muted-foreground"
           : side === "end"
             ? "grow"
             : "pointer-events-none absolute -inset-y-1",

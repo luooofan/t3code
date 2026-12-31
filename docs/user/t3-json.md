@@ -65,7 +65,7 @@ Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and v
 
 Import `t3.json` scripts or define local actions in **Settings → Projects → Actions** (run them from the thread details panel, command palette, or [keybindings](./keybindings.md) via `script.<id>.run`).
 
-On web and desktop, open **Actions → ⋯ → Edit quick actions** in thread details to arrange the buttons above the composer. Drag an action to the new row area to start a separate row. Hide individual actions with **×** and restore them from **Hidden actions**. Turning off **Show quick actions** keeps your layout. The layout is saved for this project and environment on this device. Hidden actions still run from the Actions menu and their keyboard shortcuts.
+On web and desktop, open **Actions → ⋯ → Edit quick actions** in thread details to arrange the buttons above the composer. Drag an action to the new row area to start a separate row. Hide an action with **×** and select it under **Hidden actions** to put it back in its saved position. Turning off **Show quick actions** keeps your layout. The layout is saved for this project and environment on this device. Hidden actions still run from the Actions menu and their keyboard shortcuts.
 
 | Field                 | Description                                                                                                                                                                                   |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
