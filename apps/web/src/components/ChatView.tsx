@@ -4503,8 +4503,10 @@ export default function ChatView(props: ChatViewProps) {
                     {composerMounted &&
                       !embedded &&
                       canOperateTerminal &&
+                      activeProjectRef &&
                       activeProjectScripts.length > 0 && (
                         <ProjectActionBar
+                          projectRef={activeProjectRef}
                           scripts={activeProjectScripts}
                           onRunScript={runProjectScriptStable}
                         />

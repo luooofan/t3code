@@ -1,24 +1,44 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
 import { EllipsisIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { observeResize } from "../lib/observeResize";
 
+import { resolveActionLayout, useProjectActionLayout } from "./projectActionLayout";
 import { ScriptIcon } from "./projectScriptEditor";
 import { Button } from "./ui/button";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "./ui/menu";
 
 export function ProjectActionBar({
+  projectRef,
   scripts,
   onRunScript,
 }: {
+  projectRef: ScopedProjectRef;
   scripts: readonly ProjectScript[];
   onRunScript: (script: ProjectScript) => void;
 }) {
+  const [layout] = useProjectActionLayout(projectRef);
+  if (!layout.enabled) return null;
+  const { rows } = resolveActionLayout(layout, scripts);
+  if (!rows.length) return null;
+  return <ActionRows rows={rows} onRunScript={onRunScript} />;
+}
+
+function ActionRows({
+  rows,
+  onRunScript,
+}: {
+  rows: ProjectScript[][];
+  onRunScript: (script: ProjectScript) => void;
+}) {
   const gt = useGT();
-  const maxRows = useMediaQuery("(max-height: 40rem)") ? 2 : 3;
+  const scripts = rows.flat();
+  const rowStarts = new Set(rows.slice(1).map((row) => row[0]!.id));
+  const maxRows = Math.max(rows.length, useMediaQuery("(max-height: 40rem)") ? 2 : 3);
   const bar = useRef<HTMLDivElement>(null);
   const [visibleCount, setVisibleCount] = useState(scripts.length);
 
@@ -39,7 +59,7 @@ export function ProjectActionBar({
       let countWithMenu = 0;
       for (const [index, button] of buttons.entries()) {
         const buttonWidth = button.getBoundingClientRect().width;
-        if (used && used + gap + buttonWidth > width) {
+        if (used && (rowStarts.has(scripts[index]!.id) || used + gap + buttonWidth > width)) {
           line++;
           used = 0;
         }
@@ -55,7 +75,7 @@ export function ProjectActionBar({
     };
     measure();
     return observeResize([row, more, ...buttons], measure);
-  }, [scripts, maxRows]);
+  }, [scripts, rowStarts, maxRows]);
 
   return (
     <div
@@ -63,24 +83,26 @@ export function ProjectActionBar({
       data-project-action-bar
       role="group"
       aria-label={gt`Project actions`}
-      className="relative mb-2 flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg surface-glass"
+      className="relative mb-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-lg surface-glass"
     >
       {scripts.map((script, index) => (
-        <Button
-          key={script.id}
-          type="button"
-          size="xs"
-          variant="outline"
-          data-action-button
-          aria-label={gt`Run ${{ name: script.name }}`}
-          title={script.name}
-          className="max-w-[min(100%,14rem)] shrink-0 aria-hidden:invisible aria-hidden:absolute aria-hidden:start-0"
-          aria-hidden={index >= visibleCount}
-          onClick={() => onRunScript(script)}
-        >
-          <ScriptIcon icon={script.icon} className="size-3.5" />
-          <span className="truncate">{script.name}</span>
-        </Button>
+        <Fragment key={script.id}>
+          {index < visibleCount && rowStarts.has(script.id) && <div className="basis-full" />}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-action-button
+            aria-label={gt`Run ${{ name: script.name }}`}
+            title={script.name}
+            className="mb-1.5 max-w-[min(100%,14rem)] shrink-0 aria-hidden:invisible aria-hidden:absolute aria-hidden:start-0"
+            aria-hidden={index >= visibleCount}
+            onClick={() => onRunScript(script)}
+          >
+            <ScriptIcon icon={script.icon} className="size-3.5" />
+            <span className="truncate">{script.name}</span>
+          </Button>
+        </Fragment>
       ))}
       <Menu>
         <MenuTrigger
@@ -88,7 +110,7 @@ export function ProjectActionBar({
           data-action-more
           aria-label={gt`Script actions`}
           aria-hidden={visibleCount >= scripts.length}
-          className="shrink-0 aria-hidden:invisible aria-hidden:absolute aria-hidden:start-0"
+          className="mb-1.5 shrink-0 aria-hidden:invisible aria-hidden:absolute aria-hidden:start-0"
         >
           <EllipsisIcon className="size-4" />
         </MenuTrigger>

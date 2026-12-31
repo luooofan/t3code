@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import type { T3ProjectFileScript } from "@t3tools/contracts/t3ProjectFile";
 import { useAtomValue } from "@effect/atom-react";
@@ -15,6 +15,7 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   EllipsisIcon,
+  LayoutListIcon,
   PlusIcon,
   SettingsIcon,
   WrenchIcon,
@@ -27,6 +28,7 @@ import { textDirection } from "~/textDirection";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope } from "~/state/session";
+import { ProjectActionLayoutDialog } from "./ProjectActionLayoutDialog";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   editorRequestForScript,
@@ -67,7 +69,7 @@ const NO_FILE_SCRIPTS: ReadonlyArray<T3ProjectFileScript> = [];
 
 interface ProjectScriptsControlProps {
   displayMode?: "toolbar" | "panel";
-  environmentId: EnvironmentId;
+  projectRef: ScopedProjectRef;
   scripts: ReadonlyArray<ProjectScript>;
   fileScripts?: ReadonlyArray<T3ProjectFileScript>;
   onActionsMenuOpen?: () => void;
@@ -87,7 +89,7 @@ interface ProjectScriptsControlProps {
 
 export default function ProjectScriptsControl({
   displayMode = "toolbar",
-  environmentId,
+  projectRef,
   scripts,
   fileScripts = NO_FILE_SCRIPTS,
   onActionsMenuOpen,
@@ -98,6 +100,8 @@ export default function ProjectScriptsControl({
   onDeleteScript,
 }: ProjectScriptsControlProps) {
   const gt = useGT();
+  const { environmentId } = projectRef;
+  const [editingLayout, setEditingLayout] = useState(false);
   const messages = useMessages();
   const isPanel = displayMode === "panel";
   const [expanded, setExpanded] = useState(true);
@@ -269,6 +273,15 @@ export default function ProjectScriptsControl({
         );
       })}
       {importMenuItems}
+      {scripts.length > 0 && (
+        <>
+          <MenuSeparator />
+          <MenuItem onClick={() => setEditingLayout(true)}>
+            <LayoutListIcon />
+            <MenuItemLabel>{gt`Edit quick actions`}</MenuItemLabel>
+          </MenuItem>
+        </>
+      )}
       <MenuItem onClick={openAddDialog}>
         <PlusIcon className="size-4" />
         <MenuItemLabel>{isPanel ? gt`Add project script` : gt`Add action`}</MenuItemLabel>
@@ -411,9 +424,11 @@ export default function ProjectScriptsControl({
                 </>
               }
             >
-              <ChevronDownIcon
-                className={isPanel ? THREAD_DETAILS_PANEL_CHEVRON_CLASS : "size-4"}
-              />
+              {isPanel ? (
+                <EllipsisIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+              ) : (
+                <ChevronDownIcon className="size-4" />
+              )}
             </SharedTooltipTrigger>
             <MenuPopup
               align="end"
@@ -513,6 +528,13 @@ export default function ProjectScriptsControl({
         </SharedTooltipTrigger>
       )}
 
+      {editingLayout && (
+        <ProjectActionLayoutDialog
+          projectRef={projectRef}
+          scripts={scripts}
+          onClose={() => setEditingLayout(false)}
+        />
+      )}
       <ProjectScriptEditorDialog
         environmentId={environmentId}
         request={editorRequest}

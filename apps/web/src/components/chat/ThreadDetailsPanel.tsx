@@ -3,7 +3,7 @@ import type { EditorId } from "@t3tools/contracts/editor";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { ProjectScript } from "@t3tools/contracts/project";
 
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
@@ -118,7 +118,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
   );
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
-  const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
+  const projectRef = scopeProjectRef(props.environmentId, props.projectId);
+  const project = useProject(projectRef);
   const scratchWorkspaceRoot = useAtomValue(scratchWorkspaceRootAtomFamily(props.environmentId));
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   // A worktree thread reaches tracked repositories only through its own task folder.
@@ -261,7 +262,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           scripts:
             show.scripts && props.activeProjectScripts ? (
               <ProjectScriptsControl
-                environmentId={props.environmentId}
+                key={scopedProjectKey(projectRef)}
+                projectRef={projectRef}
                 displayMode="panel"
                 scripts={props.activeProjectScripts}
                 fileScripts={t3File.scripts}
