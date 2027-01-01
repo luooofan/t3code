@@ -33,9 +33,7 @@ export function resolveActionLayout(layout: ActionLayout, scripts: readonly Proj
   const rows = layout.rows.map(take).filter((row) => row.length > 0);
   if (remaining.size) {
     if (!rows.length) rows.push([]);
-    // Older layouts stored hidden actions outside the rows, without a position.
-    const unplaced = take(layout.hidden);
-    rows[rows.length - 1]!.push(...remaining.values(), ...unplaced);
+    rows[rows.length - 1]!.push(...remaining.values());
   }
   return rows;
 }
